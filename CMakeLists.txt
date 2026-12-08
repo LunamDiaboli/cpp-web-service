@@ -12,12 +12,14 @@ endif()
 project ("cpp-web-service")
 
 find_package(Crow CONFIG REQUIRED)
+find_package(libpqxx CONFIG REQUIRED)
 
 # Add source to this project's executable.
 add_executable (cpp-web-service "src/main.cpp" )
 
 target_link_libraries(cpp-web-service PRIVATE 
-    Crow::Crow 
+    Crow::Crow
+    libpqxx::pqxx
 )
 
 if (CMAKE_VERSION VERSION_GREATER 3.12)

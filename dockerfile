@@ -51,6 +51,8 @@ WORKDIR /app
 
 # Копіювання з stage 1 виключно скомпільований виконуваний файл
 COPY --from=builder /app/build/cpp-web-service .
+# Копіювання папки migrations, щоб SQL-міграції автоматично застосовувалися при запуску контейнера
+COPY migrations ./migrations
 
 # Відкривання порту 8080
 EXPOSE 8080
