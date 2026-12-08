@@ -14,7 +14,7 @@ project ("cpp-web-service")
 find_package(Crow CONFIG REQUIRED)
 
 # Add source to this project's executable.
-add_executable (cpp-web-service "cpp-web-service.cpp" "cpp-web-service.h")
+add_executable (cpp-web-service "src/main.cpp" )
 
 target_link_libraries(cpp-web-service PRIVATE 
     Crow::Crow 
