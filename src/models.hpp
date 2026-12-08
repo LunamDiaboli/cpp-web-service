@@ -4,25 +4,27 @@
 #include <chrono>
 #include <ctime>
 #include <iomanip>
+#include <optional>
 #include <sstream>
 #include <string>
 
-struct User {
-    int id;
+struct UserModel {
+    int id = 0;
     std::string name;
 };
 
-struct Category {
-    int id;
+struct CategoryModel {
+    int id = 0;
     std::string name;
+    std::optional<int> user_id; // NULL = глобальна категорія, значення = персональна
 };
 
-struct Record {
-    int id;
-    int user_id;
-    int category_id;
+struct RecordModel {
+    int id = 0;
+    int user_id = 0;
+    int category_id = 0;
     std::string created_at;
-    double amount;
+    double amount = 0.0;
 };
 
 // Генерація поточного часу у форматі ISO-8601 UTC
@@ -42,21 +44,21 @@ inline std::string get_current_utc_iso8601() {
     return oss.str();
 }
 
-inline crow::json::wvalue user_to_json(const User& u) {
+inline crow::json::wvalue user_to_json(const UserModel& u) {
     crow::json::wvalue j;
     j["id"] = u.id;
     j["name"] = u.name;
     return j;
 }
 
-inline crow::json::wvalue category_to_json(const Category& c) {
+inline crow::json::wvalue category_to_json(const CategoryModel& c) {
     crow::json::wvalue j;
     j["id"] = c.id;
     j["name"] = c.name;
     return j;
 }
 
-inline crow::json::wvalue record_to_json(const Record& r) {
+inline crow::json::wvalue record_to_json(const RecordModel& r) {
     crow::json::wvalue j;
     j["id"] = r.id;
     j["user_id"] = r.user_id;
