@@ -1,0 +1,14 @@
+meta {
+  name: Filter Records
+  type: http
+  seq: 3
+}
+get {
+  url: {{baseUrl}}/record?user_id=1&category_id=1
+  body: none
+  auth: none
+}
+params:query {
+  user_id: 1
+  category_id: 1
+}

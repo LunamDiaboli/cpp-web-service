@@ -97,7 +97,8 @@ int main() {
         return crow::response(204);
         });
 
-    // Category Endpoints: GET /category, POST /category, DELETE /category/<id>
+    // Category Endpoints:
+    // GET /category, POST /category, DELETE /category/<id>
     CROW_ROUTE(app, "/category").methods(crow::HTTPMethod::Get)([&db]() {
         std::lock_guard<std::mutex> lock(db.mtx);
         std::vector<crow::json::wvalue> list;
