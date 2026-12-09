@@ -1,0 +1,17 @@
+meta {
+  name: Create Record (Foreign Category - 400)
+  type: http
+  seq: 5
+}
+post {
+  url: {{baseUrl}}/record
+  body: json
+  auth: none
+}
+body:json {
+  {
+    "user_id": 2,
+    "category_id": 2,
+    "amount": 100.00
+  }
+}
