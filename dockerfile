@@ -5,7 +5,7 @@ FROM ubuntu:latest AS builder
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Встановлення необхідних утиліт для збірки C++ проєкту
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && apt-get install -y --no-install-recommends -o Acquire::Retries=5 \
     build-essential \
     cmake \
     ninja-build \
@@ -46,10 +46,10 @@ RUN cmake -B build -S . \
     && cmake --build build --config Release
 
 # Stage 2: Runner
-FROM ubuntu:latest AS runner
+FROM ubuntu:24.04 AS runner
 
 # Встановлення стандартних бібліотек С++
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && apt-get install -y --no-install-recommends -o Acquire::Retries=5\
     libstdc++6 \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
