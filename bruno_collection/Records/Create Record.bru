@@ -3,15 +3,17 @@ meta {
   type: http
   seq: 1
 }
+
 post {
   url: {{baseUrl}}/record
   body: json
   auth: none
 }
+
 body:json {
   {
-    "user_id": 1,
-    "category_id": 1,
+    "user_id": 4,
+    "category_id": 4,
     "amount": 245.50
   }
 }

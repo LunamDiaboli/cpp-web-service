@@ -3,14 +3,16 @@ meta {
   type: http
   seq: 2
 }
+
 post {
   url: {{baseUrl}}/category
   body: json
   auth: none
 }
+
 body:json {
   {
     "name": "Personal Hobby",
-    "user_id": 1
+    "user_id": 4
   }
 }
