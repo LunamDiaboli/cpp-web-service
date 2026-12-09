@@ -1,7 +1,11 @@
 ﻿#include "crow.h"
+#include "migrator.hpp"
 #include "models.hpp"
-#include "storage.hpp"
-#include <mutex>
+#include "orm.hpp"
+#include "schemas.hpp"
+#include <cstdlib>
+#include <iostream>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -28,9 +32,27 @@ bool try_parse_int(const std::string& str, int& out_value) {
     }
 }
 
+std::string get_database_url() {
+    const char* env_url = std::getenv("DATABASE_URL");
+    if (env_url != nullptr && std::string(env_url).size() > 0) {
+        return std::string(env_url);
+    }
+    return "postgresql://postgres:postgres_password@localhost:5432/expense_tracker";
+}
+
 int main() {
+    std::string db_url = get_database_url();
+    
+    try {
+        DatabaseMigrator::wait_and_migrate(db_url, "migrations");
+    }
+    catch (const std::exception& e) {
+        std::cerr << "Fatal migration error: " << e.what() << std::endl;
+        return 1;
+    }
+
+    OrmRepository repo(db_url);
     crow::SimpleApp app;
-    InMemoryStorage db;
 
     // Healthcheck Endpoints
     CROW_ROUTE(app, "/healthz/live").methods(crow::HTTPMethod::Get)([]() {
@@ -40,180 +62,162 @@ int main() {
         return crow::response(200, res);
         });
 
-    CROW_ROUTE(app, "/healthz/ready").methods(crow::HTTPMethod::Get)([]() {
+    CROW_ROUTE(app, "/healthz/ready").methods(crow::HTTPMethod::Get)([&repo]() {
+        bool db_ok = repo.ping();
         crow::json::wvalue res;
-        res["status"] = "ready";
-        res["database"] = "in_memory";
+        res["status"] = db_ok ? "ready" : "degraded";
+        res["database"] = db_ok ? "connected" : "disconnected";
         res["timestamp"] = get_current_utc_iso8601();
-        return crow::response(200, res);
+        return crow::response(db_ok ? 200 : 503, res);
         });
 
     // User Endpoints: GET /users, GET /user/<id>, POST /user, DELETE /user/<id>
-    CROW_ROUTE(app, "/users").methods(crow::HTTPMethod::Get)([&db]() {
-        std::lock_guard<std::mutex> lock(db.mtx);
+    CROW_ROUTE(app, "/users").methods(crow::HTTPMethod::Get)([&repo]() {
+        auto users = repo.get_all_users();
         std::vector<crow::json::wvalue> list;
-        list.reserve(db.users.size());
-        for (const auto& [id, user] : db.users) {
-            list.push_back(user_to_json(user));
-        }
+        for (const auto& u : users) list.push_back(user_to_json(u));
         crow::json::wvalue res = std::move(list);
         return crow::response(200, res);
         });
 
-    CROW_ROUTE(app, "/user/<int>").methods(crow::HTTPMethod::Get)([&db](int user_id) {
-        std::lock_guard<std::mutex> lock(db.mtx);
-        auto it = db.users.find(user_id);
-        if (it == db.users.end()) {
+    CROW_ROUTE(app, "/user/<int>").methods(crow::HTTPMethod::Get)([&repo](int user_id) {
+        auto user = repo.get_user_by_id(user_id);
+        if (!user.has_value()) {
             return make_error_response(404, "not_found", "User with id " + std::to_string(user_id) + " not found");
         }
-        return crow::response(200, user_to_json(it->second));
+        return crow::response(200, user_to_json(user.value()));
         });
 
-    CROW_ROUTE(app, "/user").methods(crow::HTTPMethod::Post)([&db](const crow::request& req) {
+    CROW_ROUTE(app, "/user").methods(crow::HTTPMethod::Post)([&repo](const crow::request& req) {
         auto body = crow::json::load(req.body);
-        if (!body || !body.has("name") || body["name"].t() != crow::json::type::String) {
-            return make_error_response(400, "invalid_request", "Field 'name' (string) is required");
-        }
+        CreateUserDTO dto;
+        ValidationResult val = UserSchema::validate(body, dto);
+        if (!val.is_valid) return val.to_response();
 
-        std::string name = body["name"].s();
-        if (name.empty()) {
-            return make_error_response(400, "invalid_request", "Field 'name' cannot be empty");
-        }
-
-        std::lock_guard<std::mutex> lock(db.mtx);
-        User new_user{ db.next_user_id++, name };
-        db.users[new_user.id] = new_user;
-
-        return crow::response(201, user_to_json(new_user));
+        UserModel created = repo.create_user(dto);
+        return crow::response(201, user_to_json(created));
         });
 
-    CROW_ROUTE(app, "/user/<int>").methods(crow::HTTPMethod::Delete)([&db](int user_id) {
-        std::lock_guard<std::mutex> lock(db.mtx);
-        auto it = db.users.find(user_id);
-        if (it == db.users.end()) {
+    CROW_ROUTE(app, "/user/<int>").methods(crow::HTTPMethod::Delete)([&repo](int user_id) {
+        if (!repo.delete_user(user_id)) {
             return make_error_response(404, "not_found", "User with id " + std::to_string(user_id) + " not found");
         }
-        db.users.erase(it);
         return crow::response(204);
         });
 
     // Category Endpoints:
     // GET /category, POST /category, DELETE /category/<id>
-    CROW_ROUTE(app, "/category").methods(crow::HTTPMethod::Get)([&db]() {
-        std::lock_guard<std::mutex> lock(db.mtx);
-        std::vector<crow::json::wvalue> list;
-        list.reserve(db.categories.size());
-        for (const auto& [id, category] : db.categories) {
-            list.push_back(category_to_json(category));
+    CROW_ROUTE(app, "/category").methods(crow::HTTPMethod::Get)([&repo](const crow::request& req) {
+        const char* user_id_raw = req.url_params.get("user_id");
+        std::optional<int> viewer_id = std::nullopt;
+
+        if (user_id_raw != nullptr && std::string(user_id_raw).size() > 0) {
+            int parsed = 0;
+            if (!try_parse_int(user_id_raw, parsed) || parsed <= 0) {
+                return make_error_response(400, "invalid_request", "Query parameter 'user_id' must be a positive integer");
+            }
+            if (!repo.get_user_by_id(parsed).has_value()) {
+                return make_error_response(404, "not_found", "User with id " + std::to_string(parsed) + " not found");
+            }
+            viewer_id = parsed;
         }
+
+        auto categories = repo.get_visible_categories(viewer_id);
+        std::vector<crow::json::wvalue> list;
+        for (const auto& c : categories) list.push_back(category_to_json(c));
         crow::json::wvalue res = std::move(list);
         return crow::response(200, res);
         });
 
-    CROW_ROUTE(app, "/category").methods(crow::HTTPMethod::Post)([&db](const crow::request& req) {
+    CROW_ROUTE(app, "/category").methods(crow::HTTPMethod::Post)([&repo](const crow::request& req) {
         auto body = crow::json::load(req.body);
-        if (!body || !body.has("name") || body["name"].t() != crow::json::type::String) {
-            return make_error_response(400, "invalid_request", "Field 'name' (string) is required");
+        CreateCategoryDTO dto;
+        ValidationResult val = CategorySchema::validate(body, dto);
+        if (!val.is_valid) return val.to_response();
+
+        if (dto.user_id.has_value() && !repo.get_user_by_id(dto.user_id.value()).has_value()) {
+            return make_error_response(404, "not_found", "Owner user_id " + std::to_string(dto.user_id.value()) + " not found");
         }
 
-        std::string name = body["name"].s();
-        if (name.empty()) {
-            return make_error_response(400, "invalid_request", "Field 'name' cannot be empty");
-        }
-
-        std::lock_guard<std::mutex> lock(db.mtx);
-        Category new_cat{ db.next_category_id++, name };
-        db.categories[new_cat.id] = new_cat;
-
-        return crow::response(201, category_to_json(new_cat));
+        CategoryModel created = repo.create_category(dto);
+        return crow::response(201, category_to_json(created));
         });
 
-    CROW_ROUTE(app, "/category/<int>").methods(crow::HTTPMethod::Delete)([&db](int category_id) {
-        std::lock_guard<std::mutex> lock(db.mtx);
-        auto it = db.categories.find(category_id);
-        if (it == db.categories.end()) {
+    CROW_ROUTE(app, "/category/<int>").methods(crow::HTTPMethod::Delete)([&repo](const crow::request& req, int category_id) {
+        auto cat = repo.get_category_by_id(category_id);
+        if (!cat.has_value()) {
             return make_error_response(404, "not_found", "Category with id " + std::to_string(category_id) + " not found");
         }
-        db.categories.erase(it);
+
+        // Якщо категорія персональна і передано ?user_id=X — перевіряємо власника
+        const char* user_id_raw = req.url_params.get("user_id");
+        if (cat->user_id.has_value() && user_id_raw != nullptr && std::string(user_id_raw).size() > 0) {
+            int requester_id = 0;
+            if (!try_parse_int(user_id_raw, requester_id)) {
+                return make_error_response(400, "invalid_request", "Query parameter 'user_id' must be an integer");
+            }
+            if (cat->user_id.value() != requester_id) {
+                return make_error_response(400, "category_access_denied", "Personal category can only be deleted by its owner");
+            }
+        }
+
+        repo.delete_category(category_id);
         return crow::response(204);
         });
 
     // Record endpoints:
     // POST /record, GET /record/<id>, DELETE  /record/<id>, GET /record?user_id=&category_id=
-    CROW_ROUTE(app, "/record").methods(crow::HTTPMethod::Post)([&db](const crow::request& req) {
+    CROW_ROUTE(app, "/record").methods(crow::HTTPMethod::Post)([&repo](const crow::request& req) {
         auto body = crow::json::load(req.body);
-        if (!body) {
-            return make_error_response(400, "invalid_request", "Invalid JSON payload");
+        CreateRecordDTO dto;
+        ValidationResult val = RecordSchema::validate(body, dto);
+        if (!val.is_valid) return val.to_response();
+
+        if (!repo.get_user_by_id(dto.user_id).has_value()) {
+            return make_error_response(404, "not_found", "User with id " + std::to_string(dto.user_id) + " does not exist");
         }
 
-        if (!body.has("user_id") || body["user_id"].t() != crow::json::type::Number ||
-            !body.has("category_id") || body["category_id"].t() != crow::json::type::Number ||
-            !body.has("amount") || body["amount"].t() != crow::json::type::Number) {
+        auto category = repo.get_category_by_id(dto.category_id);
+        if (!category.has_value()) {
+            return make_error_response(404, "not_found", "Category with id " + std::to_string(dto.category_id) + " does not exist");
+        }
+
+        // Бізнес-логіка Варіанта №2: персональна категорія доступна для вибору лише її власникові
+        if (category->user_id.has_value() && category->user_id.value() != dto.user_id) {
             return make_error_response(
                 400,
-                "invalid_request",
-                "Fields 'user_id' (int), 'category_id' (int), and 'amount' (decimal) are required"
+                "category_access_denied",
+                "Personal category belongs to another user and cannot be selected"
             );
         }
 
-        int user_id = static_cast<int>(body["user_id"].i());
-        int category_id = static_cast<int>(body["category_id"].i());
-        double amount = body["amount"].d();
-
-        if (amount < 0) {
-            return make_error_response(400, "invalid_request", "Field 'amount' must be non-negative");
-        }
-
-        std::string created_at = get_current_utc_iso8601();
-        if (body.has("created_at") && body["created_at"].t() == crow::json::type::String) {
-            std::string custom_ts = body["created_at"].s();
-            if (!custom_ts.empty()) {
-                created_at = custom_ts;
-            }
-        }
-
-        std::lock_guard<std::mutex> lock(db.mtx);
-
-        if (db.users.find(user_id) == db.users.end()) {
-            return make_error_response(404, "not_found", "User with id " + std::to_string(user_id) + " does not exist");
-        }
-        if (db.categories.find(category_id) == db.categories.end()) {
-            return make_error_response(404, "not_found", "Category with id " + std::to_string(category_id) + " does not exist");
-        }
-
-        Record new_rec{ db.next_record_id++, user_id, category_id, created_at, amount };
-        db.records[new_rec.id] = new_rec;
-
-        return crow::response(201, record_to_json(new_rec));
+        RecordModel created = repo.create_record(dto);
+        return crow::response(201, record_to_json(created));
         });
 
-    CROW_ROUTE(app, "/record/<int>").methods(crow::HTTPMethod::Get)([&db](int record_id) {
-        std::lock_guard<std::mutex> lock(db.mtx);
-        auto it = db.records.find(record_id);
-        if (it == db.records.end()) {
+    CROW_ROUTE(app, "/record/<int>").methods(crow::HTTPMethod::Get)([&repo](int record_id) {
+        auto rec = repo.get_record_by_id(record_id);
+        if (!rec.has_value()) {
             return make_error_response(404, "not_found", "Record with id " + std::to_string(record_id) + " not found");
         }
-        return crow::response(200, record_to_json(it->second));
+        return crow::response(200, record_to_json(rec.value()));
         });
 
-    CROW_ROUTE(app, "/record/<int>").methods(crow::HTTPMethod::Delete)([&db](int record_id) {
-        std::lock_guard<std::mutex> lock(db.mtx);
-        auto it = db.records.find(record_id);
-        if (it == db.records.end()) {
+    CROW_ROUTE(app, "/record/<int>").methods(crow::HTTPMethod::Delete)([&repo](int record_id) {
+        if (!repo.delete_record(record_id)) {
             return make_error_response(404, "not_found", "Record with id " + std::to_string(record_id) + " not found");
         }
-        db.records.erase(it);
         return crow::response(204);
         });
 
-    CROW_ROUTE(app, "/record").methods(crow::HTTPMethod::Get)([&db](const crow::request& req) {
+    CROW_ROUTE(app, "/record").methods(crow::HTTPMethod::Get)([&repo](const crow::request& req) {
         const char* user_id_raw = req.url_params.get("user_id");
         const char* category_id_raw = req.url_params.get("category_id");
 
-        bool has_user_param = (user_id_raw != nullptr && std::string(user_id_raw).size() > 0);
-        bool has_category_param = (category_id_raw != nullptr && std::string(category_id_raw).size() > 0);
+        bool has_user = (user_id_raw != nullptr && std::string(user_id_raw).size() > 0);
+        bool has_cat = (category_id_raw != nullptr && std::string(category_id_raw).size() > 0);
 
-        if (!has_user_param && !has_category_param) {
+        if (!has_user && !has_cat) {
             return make_error_response(
                 400,
                 "invalid_request",
@@ -221,31 +225,37 @@ int main() {
             );
         }
 
-        int filter_user_id = 0;
-        int filter_category_id = 0;
+        std::optional<int> filter_uid = std::nullopt;
+        std::optional<int> filter_cid = std::nullopt;
 
-        if (has_user_param && !try_parse_int(user_id_raw, filter_user_id)) {
-            return make_error_response(400, "invalid_request", "Query parameter 'user_id' must be a valid integer");
-        }
-        if (has_category_param && !try_parse_int(category_id_raw, filter_category_id)) {
-            return make_error_response(400, "invalid_request", "Query parameter 'category_id' must be a valid integer");
-        }
-
-        std::lock_guard<std::mutex> lock(db.mtx);
-        std::vector<crow::json::wvalue> filtered;
-
-        for (const auto& [id, rec] : db.records) {
-            bool match_user = (!has_user_param || rec.user_id == filter_user_id);
-            bool match_cat = (!has_category_param || rec.category_id == filter_category_id);
-
-            if (match_user && match_cat) {
-                filtered.push_back(record_to_json(rec));
+        if (has_user) {
+            int val = 0;
+            if (!try_parse_int(user_id_raw, val) || val <= 0) {
+                return make_error_response(400, "invalid_request", "Query parameter 'user_id' must be a positive integer");
             }
+            filter_uid = val;
+        }
+        if (has_cat) {
+            int val = 0;
+            if (!try_parse_int(category_id_raw, val) || val <= 0) {
+                return make_error_response(400, "invalid_request", "Query parameter 'category_id' must be a positive integer");
+            }
+            filter_cid = val;
         }
 
-        crow::json::wvalue res = std::move(filtered);
+        auto records = repo.filter_records(filter_uid, filter_cid);
+        std::vector<crow::json::wvalue> list;
+        for (const auto& r : records) list.push_back(record_to_json(r));
+        crow::json::wvalue res = std::move(list);
         return crow::response(200, res);
         });
-    app.port(8080).multithreaded().run();
+
+    try {
+        app.port(8080).multithreaded().run();
+    }
+    catch (const std::exception& e) {
+        std::cerr << "Server startup error: " << e.what() << std::endl;
+        return 1;
+    }
     return 0;
 }
