@@ -1,11 +1,12 @@
 # Stage 1: Builder
-FROM ubuntu:latest AS builder
+FROM ubuntu:24.04 AS builder
 
 # Вимикання інтерактивних запитів під час встановлення пакетів
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Встановлення необхідних утиліт для збірки C++ проєкту
 RUN apt-get update && apt-get install -y --no-install-recommends -o Acquire::Retries=5 \
+    ca-certificates \
     build-essential \
     cmake \
     ninja-build \
