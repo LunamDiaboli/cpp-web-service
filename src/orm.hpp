@@ -30,7 +30,7 @@ public:
         pqxx::work tx(conn);
         pqxx::result r = tx.exec("SELECT id, name FROM users ORDER BY id ASC");
         std::vector<UserModel> result;
-        for (const auto& row : r) {
+        for (auto row : r) {
             result.push_back(UserModel{ row["id"].as<int>(), row["name"].as<std::string>() });
         }
         tx.commit();
@@ -88,7 +88,7 @@ public:
         }
 
         std::vector<CategoryModel> result;
-        for (const auto& row : r) {
+        for (auto row : r) {
             result.push_back(map_category(row));
         }
         tx.commit();
@@ -181,7 +181,7 @@ public:
         }
 
         std::vector<RecordModel> result;
-        for (const auto& row : r) {
+        for (auto row : r) {
             result.push_back(map_record(row));
         }
         tx.commit();
@@ -199,14 +199,14 @@ public:
 private:
     std::string conn_str_;
 
-    static CategoryModel map_category(const pqxx::row& row) {
+    static CategoryModel map_category(pqxx::row_ref row) {
         std::optional<int> uid = row["user_id"].is_null()
             ? std::nullopt
             : std::optional<int>(row["user_id"].as<int>());
         return CategoryModel{ row["id"].as<int>(), row["name"].as<std::string>(), uid };
     }
 
-    static RecordModel map_record(const pqxx::row& row) {
+    static RecordModel map_record(pqxx::row_ref row) {
         return RecordModel{
             row["id"].as<int>(),
             row["user_id"].as<int>(),
