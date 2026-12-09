@@ -15,6 +15,11 @@ RUN apt-get update && apt-get install -y \
     unzip \
     tar \
     pkg-config \
+    perl \
+    python3 \
+    linux-libc-dev \
+    bison \
+    flex \
     && rm -rf /var/lib/apt/lists/*
 
 # Встановлення менеджеру залежностей vcpkg
@@ -27,9 +32,11 @@ WORKDIR /app
 
 # Копіювання конфігурації vcpkg
 COPY vcpkg.json .
+RUN /opt/vcpkg/vcpkg install --triplet x64-linux
 
-# Копіюємо всі файли проєкту
-COPY . .
+# Копіювання вихідного коду та збірка проєкту
+COPY CMakeLists.txt .
+COPY src ./src
 
 # Конфігурування та збирання проєкту у режимі Release через Ninja
 RUN cmake -B build -S . \

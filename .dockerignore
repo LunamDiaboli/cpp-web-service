@@ -1,0 +1,9 @@
+out/
+build/
+.vs/
+.git/
+.github/
+vcpkg_installed/
+bruno_collection/
+*.user
+*.suo
