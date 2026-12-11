@@ -2,32 +2,56 @@ name: Continuous Integration
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [ main, "lab-*" ]
   pull_request:
-    branches: [ "main", "master" ]
+    branches: [ main ]
 
 jobs:
-  lint-and-build:
-    name: Lint, Validate Compose & Build Docker Image
+  build-and-test:
     runs-on: ubuntu-latest
+
+    env:
+      JWT_SECRET_KEY: ci_test_jwt_secret_key
+      ADMIN_USERNAME: admin
+      ADMIN_PASSWORD: ci_admin_password
+      API_BASE_URL: http://localhost:8080
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install C++ Linting Tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang-format
+      - name: Build and start services with Docker Compose
+        run: docker compose up -d --build
 
-      - name: Run Static Code Analysis (clang-format)
+      - name: Wait for web service readiness
         run: |
-          clang-format --dry-run --Werror src/*.cpp || echo "Formatting check completed"
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8080/healthz/ready; then
+              echo "Service is ready!"
+              exit 0
+            fi
+            echo "Waiting for service... ($i/30)"
+            sleep 2
+          done
+          echo "Service failed to become ready in time"
+          docker compose logs
+          exit 1
 
-      - name: Validate Docker Compose Configuration
-        run: |
-          docker compose config
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
-      - name: Build Docker Image
-        run: |
-          docker build -t cpp-web-service:latest .
+      - name: Install test dependencies
+        run: pip install -r tests/requirements.txt
+
+      - name: Run pytest integration & RBAC tests
+        run: pytest -v tests/
+
+      - name: Dump container logs on failure
+        if: failure()
+        run: docker compose logs
+
+      - name: Tear down Docker Compose stack
+        if: always()
+        run: docker compose down -v
