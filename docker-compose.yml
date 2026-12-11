@@ -24,6 +24,9 @@ services:
     container_name: cpp_web_service_container
     environment:
       DATABASE_URL: postgresql://postgres:postgres_password@postgres:5432/expense_tracker
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev_jwt_secret_key_change_in_prod}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
     ports:
       - "8080:8080"
     depends_on:

@@ -3,6 +3,9 @@
   "version-string": "0.3.0",
   "dependencies": [
     "crow",
-    "libpqxx"
+    "libpqxx",
+    "libsodium",
+    "jwt-cpp",
+    "nlohmann-json"
   ]
 }
