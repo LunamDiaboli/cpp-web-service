@@ -32,7 +32,7 @@ RUN git clone https://github.com/microsoft/vcpkg.git . \
 WORKDIR /app
 
 # Копіювання конфігурації vcpkg
-COPY vcpkg.json .
+COPY vcpkg.json vcpkg-configuration.json ./
 RUN /opt/vcpkg/vcpkg install --triplet x64-linux
 
 # Копіювання вихідного коду та збірка проєкту
@@ -49,8 +49,8 @@ RUN cmake -B build -S . \
 # Stage 2: Runner
 FROM ubuntu:24.04 AS runner
 
-# Встановлення стандартних бібліотек С++
-RUN apt-get update && apt-get install -y --no-install-recommends -o Acquire::Retries=5\
+# Встановлення стандартних бібліотек С++й
+RUN apt-get update && apt-get install -y --no-install-recommends -o Acquire::Retries=5 \
     libstdc++6 \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
