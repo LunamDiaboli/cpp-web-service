@@ -24,14 +24,17 @@ public:
         }
     }
 
-    // User orm
+    // User ORM
     std::vector<UserModel> get_all_users() const {
         pqxx::connection conn(conn_str_);
         pqxx::work tx(conn);
-        pqxx::result r = tx.exec("SELECT id, name FROM users ORDER BY id ASC");
+        pqxx::result r = tx.exec(
+            "SELECT id, name, COALESCE(username, '') AS username, password_hash, role "
+            "FROM users ORDER BY id ASC"
+        );
         std::vector<UserModel> result;
         for (auto row : r) {
-            result.push_back(UserModel{ row["id"].as<int>(), row["name"].as<std::string>() });
+            result.push_back(map_user(row));
         }
         tx.commit();
         return result;
@@ -40,21 +43,62 @@ public:
     std::optional<UserModel> get_user_by_id(int id) const {
         pqxx::connection conn(conn_str_);
         pqxx::work tx(conn);
-        pqxx::result r = tx.exec("SELECT id, name FROM users WHERE id = $1", pqxx::params{ id });
+        pqxx::result r = tx.exec(
+            "SELECT id, name, COALESCE(username, '') AS username, password_hash, role "
+            "FROM users WHERE id = $1",
+            pqxx::params{ id }
+        );
         tx.commit();
         if (r.empty()) return std::nullopt;
-        return UserModel{ r[0]["id"].as<int>(), r[0]["name"].as<std::string>() };
+        return map_user(r[0]);
     }
 
-    UserModel create_user(const CreateUserDTO& dto) const {
+    std::optional<UserModel> get_user_by_username(const std::string& username) const {
         pqxx::connection conn(conn_str_);
         pqxx::work tx(conn);
         pqxx::result r = tx.exec(
-            "INSERT INTO users (name) VALUES ($1) RETURNING id, name",
-            pqxx::params{ dto.name }
+            "SELECT id, name, COALESCE(username, '') AS username, password_hash, role "
+            "FROM users WHERE username = $1",
+            pqxx::params{ username }
         );
         tx.commit();
-        return UserModel{ r[0]["id"].as<int>(), r[0]["name"].as<std::string>() };
+        if (r.empty()) return std::nullopt;
+        return map_user(r[0]);
+    }
+
+    UserModel create_user_with_auth(
+        const std::string& name,
+        const std::string& username,
+        const std::string& password_hash,
+        const std::string& role = "user") const {
+        pqxx::connection conn(conn_str_);
+        pqxx::work tx(conn);
+        pqxx::result r = tx.exec(
+            "INSERT INTO users (name, username, password_hash, role) "
+            "VALUES ($1, $2, $3, $4) "
+            "RETURNING id, name, COALESCE(username, '') AS username, password_hash, role",
+            pqxx::params{ name, username, password_hash, role }
+        );
+        tx.commit();
+        return map_user(r[0]);
+    }
+
+    std::optional<UserModel> update_user_role(int id, const std::string& role) const {
+        pqxx::connection conn(conn_str_);
+        pqxx::work tx(conn);
+        pqxx::result r = tx.exec(
+            "UPDATE users SET role = $1 WHERE id = $2 "
+            "RETURNING id, name, COALESCE(username, '') AS username, password_hash, role",
+            pqxx::params{ role, id }
+        );
+        tx.commit();
+        if (r.empty()) return std::nullopt;
+        return map_user(r[0]);
+    }
+
+    void ensure_admin_exists(const std::string& username, const std::string& password_hash) const {
+        if (get_user_by_username(username).has_value()) return;
+        create_user_with_auth("Administrator", username, password_hash, "admin");
     }
 
     bool delete_user(int id) const {
@@ -65,9 +109,7 @@ public:
         return !r.empty();
     }
 
-    // Category orm (Варіант 2: Глобальні + Персональні)
-    // Якщо user_id не вказано -> повертає лише глобальні категорії (user_id IS NULL).
-    // Якщо user_id вказано -> повертає глобальні + персональні категорії цього користувача.
+    // Category ORM (Варіант 2: Глобальні + Персональні)
     std::vector<CategoryModel> get_visible_categories(std::optional<int> viewer_user_id) const {
         pqxx::connection conn(conn_str_);
         pqxx::work tx(conn);
@@ -87,6 +129,18 @@ public:
             );
         }
 
+        std::vector<CategoryModel> result;
+        for (auto row : r) {
+            result.push_back(map_category(row));
+        }
+        tx.commit();
+        return result;
+    }
+
+    std::vector<CategoryModel> get_all_categories() const {
+        pqxx::connection conn(conn_str_);
+        pqxx::work tx(conn);
+        pqxx::result r = tx.exec("SELECT id, name, user_id FROM categories ORDER BY id ASC");
         std::vector<CategoryModel> result;
         for (auto row : r) {
             result.push_back(map_category(row));
@@ -126,15 +180,15 @@ public:
         return !r.empty();
     }
 
-    // Record orm
-    RecordModel create_record(const CreateRecordDTO& dto) const {
+    // Record ORM
+    RecordModel create_record(int user_id, const CreateRecordDTO& dto) const {
         pqxx::connection conn(conn_str_);
         pqxx::work tx(conn);
         pqxx::result r = tx.exec(
             "INSERT INTO records (user_id, category_id, created_at, amount) "
             "VALUES ($1, $2, $3::timestamptz, $4) "
             "RETURNING id, user_id, category_id, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at, amount",
-            pqxx::params{ dto.user_id, dto.category_id, dto.created_at, dto.amount }
+            pqxx::params{ user_id, dto.category_id, dto.created_at, dto.amount }
         );
         tx.commit();
         return map_record(r[0]);
@@ -198,6 +252,16 @@ public:
 
 private:
     std::string conn_str_;
+
+    static UserModel map_user(pqxx::row_ref row) {
+        return UserModel{
+            row["id"].as<int>(),
+            row["name"].as<std::string>(),
+            row["username"].as<std::string>(),
+            row["password_hash"].as<std::string>(),
+            row["role"].as<std::string>()
+        };
+    }
 
     static CategoryModel map_category(pqxx::row_ref row) {
         std::optional<int> uid = row["user_id"].is_null()

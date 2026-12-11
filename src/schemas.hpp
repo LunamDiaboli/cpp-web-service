@@ -26,29 +26,125 @@ struct ValidationResult {
     }
 };
 
-// DTO для створення користувача
-struct CreateUserDTO {
+// DTO для реєстрації (POST /register)
+struct RegisterDTO {
+    std::string username;
+    std::string password;
     std::string name;
 };
 
-class UserSchema {
+class RegisterSchema {
 public:
-    static ValidationResult validate(const crow::json::rvalue& body, CreateUserDTO& out) {
+    static ValidationResult validate(const crow::json::rvalue& body, RegisterDTO& out) {
         ValidationResult res;
         if (!body) {
             res.add_error("body", "Invalid JSON payload");
             return res;
         }
-        if (!body.has("name") || body["name"].t() != crow::json::type::String) {
-            res.add_error("name", "Field 'name' is required and must be a string");
+
+        if (!body.has("username") || body["username"].t() != crow::json::type::String) {
+            res.add_error("username", "Field 'username' is required and must be a string");
+        }
+        else {
+            std::string u = body["username"].s();
+            if (u.size() < 3 || u.size() > 100) {
+                res.add_error("username", "Field 'username' length must be between 3 and 100 characters");
+            }
+            else {
+                out.username = u;
+            }
+        }
+
+        if (!body.has("password") || body["password"].t() != crow::json::type::String) {
+            res.add_error("password", "Field 'password' is required and must be a string");
+        }
+        else {
+            std::string p = body["password"].s();
+            if (p.size() < 6 || p.size() > 128) {
+                res.add_error("password", "Field 'password' length must be between 6 and 128 characters");
+            }
+            else {
+                out.password = p;
+            }
+        }
+
+        if (body.has("name") && body["name"].t() != crow::json::type::Null) {
+            if (body["name"].t() != crow::json::type::String) {
+                res.add_error("name", "Field 'name' must be a string");
+            }
+            else {
+                std::string n = body["name"].s();
+                if (n.empty() || n.size() > 100) {
+                    res.add_error("name", "Field 'name' length must be between 1 and 100 characters");
+                }
+                else {
+                    out.name = n;
+                }
+            }
+        }
+        else {
+            out.name = out.username;
+        }
+
+        return res;
+    }
+};
+
+// DTO для входу (POST /login)
+struct LoginDTO {
+    std::string username;
+    std::string password;
+};
+
+class LoginSchema {
+public:
+    static ValidationResult validate(const crow::json::rvalue& body, LoginDTO& out) {
+        ValidationResult res;
+        if (!body) {
+            res.add_error("body", "Invalid JSON payload");
             return res;
         }
-        std::string name = body["name"].s();
-        if (name.empty() || name.size() > 100) {
-            res.add_error("name", "Field 'name' length must be between 1 and 100 characters");
+        if (!body.has("username") || body["username"].t() != crow::json::type::String) {
+            res.add_error("username", "Field 'username' is required and must be a string");
+        }
+        else {
+            out.username = body["username"].s();
+            if (out.username.empty()) res.add_error("username", "Field 'username' cannot be empty");
+        }
+        if (!body.has("password") || body["password"].t() != crow::json::type::String) {
+            res.add_error("password", "Field 'password' is required and must be a string");
+        }
+        else {
+            out.password = body["password"].s();
+            if (out.password.empty()) res.add_error("password", "Field 'password' cannot be empty");
+        }
+        return res;
+    }
+};
+
+// DTO для зміни ролі користувача (PATCH /user/<id>/role)
+struct UpdateRoleDTO {
+    std::string role;
+};
+
+class UpdateRoleSchema {
+public:
+    static ValidationResult validate(const crow::json::rvalue& body, UpdateRoleDTO& out) {
+        ValidationResult res;
+        if (!body) {
+            res.add_error("body", "Invalid JSON payload");
             return res;
         }
-        out.name = name;
+        if (!body.has("role") || body["role"].t() != crow::json::type::String) {
+            res.add_error("role", "Field 'role' is required and must be a string");
+            return res;
+        }
+        std::string r = body["role"].s();
+        if (r != "user" && r != "auditor" && r != "admin") {
+            res.add_error("role", "Field 'role' must be one of: 'user', 'auditor', 'admin'");
+            return res;
+        }
+        out.role = r;
         return res;
     }
 };
@@ -104,7 +200,7 @@ public:
 
 // DTO для створення запису витрати
 struct CreateRecordDTO {
-    int user_id = 0;
+    std::optional<int> user_id;
     int category_id = 0;
     double amount = 0.0;
     std::string created_at;
@@ -119,13 +215,16 @@ public:
             return res;
         }
 
-        if (!body.has("user_id") || body["user_id"].t() != crow::json::type::Number ||
-            body["user_id"].nt() == crow::json::num_type::Floating_point) {
-            res.add_error("user_id", "Field 'user_id' is required and must be an integer");
-        }
-        else {
-            out.user_id = static_cast<int>(body["user_id"].i());
-            if (out.user_id <= 0) res.add_error("user_id", "Field 'user_id' must be positive");
+        if (body.has("user_id") && body["user_id"].t() != crow::json::type::Null) {
+            if (body["user_id"].t() != crow::json::type::Number ||
+                body["user_id"].nt() == crow::json::num_type::Floating_point) {
+                res.add_error("user_id", "Field 'user_id' must be an integer");
+            }
+            else {
+                int uid = static_cast<int>(body["user_id"].i());
+                if (uid <= 0) res.add_error("user_id", "Field 'user_id' must be positive");
+                else out.user_id = uid;
+            }
         }
 
         if (!body.has("category_id") || body["category_id"].t() != crow::json::type::Number ||

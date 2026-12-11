@@ -2,6 +2,7 @@
 
 #include "crow.h"
 #include <chrono>
+#include <cstdlib>
 #include <ctime>
 #include <iomanip>
 #include <optional>
@@ -11,6 +12,9 @@
 struct UserModel {
     int id = 0;
     std::string name;
+    std::string username;
+    std::string password_hash;
+    std::string role = "user";
 };
 
 struct CategoryModel {
@@ -27,8 +31,13 @@ struct RecordModel {
     double amount = 0.0;
 };
 
-// Генерація поточного часу у форматі ISO-8601 UTC
+// Генерація поточного часу у форматі ISO-8601 UTC (з підтримкою TEST_FROZEN_TIME для тестів)
 inline std::string get_current_utc_iso8601() {
+    const char* frozen = std::getenv("TEST_FROZEN_TIME");
+    if (frozen != nullptr && std::string(frozen).size() > 0) {
+        return std::string(frozen);
+    }
+
     auto now = std::chrono::system_clock::now();
     std::time_t now_c = std::chrono::system_clock::to_time_t(now);
     std::tm utc_tm{};
@@ -48,6 +57,8 @@ inline crow::json::wvalue user_to_json(const UserModel& u) {
     crow::json::wvalue j;
     j["id"] = u.id;
     j["name"] = u.name;
+    j["username"] = u.username;
+    j["role"] = u.role;
     return j;
 }
 
@@ -55,6 +66,12 @@ inline crow::json::wvalue category_to_json(const CategoryModel& c) {
     crow::json::wvalue j;
     j["id"] = c.id;
     j["name"] = c.name;
+    if (c.user_id.has_value()) {
+        j["user_id"] = c.user_id.value();
+    }
+    else {
+        j["user_id"] = nullptr;
+    }
     return j;
 }
 
