@@ -16,6 +16,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Crow CONFIG REQUIRED)
 find_package(libpqxx CONFIG REQUIRED)
+find_package(unofficial-sodium CONFIG REQUIRED)
+find_package(jwt-cpp CONFIG REQUIRED)
 
 # Add source to this project's executable.
 add_executable (cpp-web-service "src/main.cpp" )
@@ -23,6 +25,8 @@ add_executable (cpp-web-service "src/main.cpp" )
 target_link_libraries(cpp-web-service PRIVATE 
     Crow::Crow
     libpqxx::pqxx
+    unofficial-sodium::sodium
+    jwt-cpp::jwt-cpp
 )
 
 if (CMAKE_VERSION VERSION_GREATER 3.12)
