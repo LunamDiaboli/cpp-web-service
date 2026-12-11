@@ -5,6 +5,7 @@
     "crow",
     "libpqxx",
     "libsodium",
-    "jwt-cpp"
+    "jwt-cpp",
+    "nlohmann-json"
   ]
 }

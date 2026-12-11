@@ -21,6 +21,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends -o Acquire::Ret
     linux-libc-dev \
     bison \
     flex \
+    autoconf \
+    autoconf-archive \
+    automake \
+    libtool \
     && rm -rf /var/lib/apt/lists/*
 
 # Встановлення менеджеру залежностей vcpkg

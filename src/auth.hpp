@@ -3,7 +3,8 @@
 #include "crow.h"
 #include <chrono>
 #include <cstdlib>
-#include <jwt-cpp/jwt.h>
+#include <jwt-cpp/traits/nlohmann-json/defaults.h>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <sodium.h>
 #include <stdexcept>
@@ -65,15 +66,15 @@ public:
     // Генерує Access JWT із user_id та масивом roles у claims
     static std::string create_access_token(int user_id, const std::string& username, const std::string& role) {
         auto now = std::chrono::system_clock::now();
-        picojson::array roles_arr;
-        roles_arr.push_back(picojson::value(role));
+        nlohmann::json roles_arr = nlohmann::json::array();
+        roles_arr.push_back(role);
 
         return jwt::create()
             .set_issuer("expense-tracker")
             .set_type("JWT")
             .set_subject(std::to_string(user_id))
             .set_payload_claim("username", jwt::claim(username))
-            .set_payload_claim("roles", jwt::claim(picojson::value(roles_arr)))
+            .set_payload_claim("roles", jwt::claim(roles_arr))
             .set_issued_at(now)
             .set_expires_at(now + std::chrono::hours(24))
             .sign(jwt::algorithm::hs256{ get_jwt_secret() });
@@ -105,7 +106,7 @@ public:
             if (decoded.has_payload_claim("roles")) {
                 auto arr = decoded.get_payload_claim("roles").as_array();
                 for (const auto& item : arr) {
-                    if (item.is<std::string>()) {
+                    if (item.is_string()) {
                         out_ctx.roles.push_back(item.get<std::string>());
                     }
                 }
