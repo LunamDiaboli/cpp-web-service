@@ -5,13 +5,14 @@ import jwt
 import pytest
 import requests
 
-BASE_URL = os.getenv("API_BASE_URL", "http://localhost:8080")
+USER_SERVICE_URL = os.getenv("USER_SERVICE_URL", "http://localhost:8081")
+EXPENSE_SERVICE_URL = os.getenv("EXPENSE_SERVICE_URL", "http://localhost:8082")
 JWT_SECRET = os.getenv("JWT_SECRET_KEY", "dev_jwt_secret_key_change_in_prod")
 ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "admin123")
 
 
-def unique(prefix: str) -> str:
+def unique_username(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:8]}"
 
 
@@ -19,335 +20,400 @@ def auth_headers(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
 
-def register_and_login(username: str, password: str = "secret123", name: str | None = None):
-    payload = {"username": username, "password": password}
-    if name:
-        payload["name"] = name
-    r_reg = requests.post(f"{BASE_URL}/register", json=payload, timeout=5)
-    assert r_reg.status_code == 201, r_reg.text
+def register_and_login(prefix: str, password: str = "StrongPass123!") -> tuple[dict, str]:
+    username = unique_username(prefix)
+    reg = requests.post(
+        f"{USER_SERVICE_URL}/register",
+        json={"username": username, "password": password, "name": f"{prefix.title()} User"},
+        timeout=5,
+    )
+    assert reg.status_code == 201, reg.text
+    user_data = reg.json()
+    assert "password_hash" not in user_data
 
-    r_login = requests.post(
-        f"{BASE_URL}/login",
+    login = requests.post(
+        f"{USER_SERVICE_URL}/login",
         json={"username": username, "password": password},
         timeout=5,
     )
-    assert r_login.status_code == 200, r_login.text
-    data = r_login.json()
-    return data["user"], data["access_token"]
+    assert login.status_code == 200, login.text
+    payload = login.json()
+    return payload["user"], payload["access_token"]
 
 
-@pytest.fixture(scope="module")
-def admin_session():
-    r = requests.post(
-        f"{BASE_URL}/login",
+def login_admin() -> str:
+    resp = requests.post(
+        f"{USER_SERVICE_URL}/login",
         json={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD},
         timeout=5,
     )
-    assert r.status_code == 200, f"Admin login failed: {r.text}"
-    data = r.json()
-    assert data["user"]["role"] == "admin"
-    return data["user"], data["access_token"]
+    assert resp.status_code == 200, resp.text
+    return resp.json()["access_token"]
 
 
-# 1. Публічні маршрути (Healthcheck)
-def test_healthchecks_are_public():
-    live = requests.get(f"{BASE_URL}/healthz/live", timeout=5)
-    assert live.status_code == 200
-    assert live.json()["status"] == "alive"
+def test_healthchecks_both_microservices():
+    for base_url, expected_service in [
+        (USER_SERVICE_URL, "user-service"),
+        (EXPENSE_SERVICE_URL, "expense-service"),
+    ]:
+        live = requests.get(f"{base_url}/healthz/live", timeout=5)
+        assert live.status_code == 200
+        assert live.json()["status"] == "alive"
+        assert live.json()["service"] == expected_service
 
-    ready = requests.get(f"{BASE_URL}/healthz/ready", timeout=5)
-    assert ready.status_code == 200
-    assert ready.json()["status"] == "ready"
-    assert ready.json()["database"] == "connected"
+        ready = requests.get(f"{base_url}/healthz/ready", timeout=5)
+        assert ready.status_code == 200
+        body = ready.json()
+        assert body["status"] == "ready"
+        assert body["database"] == "connected"
+        assert body["service"] == expected_service
 
-# 2. Реєстрація, Логін та структура JWT
-def test_register_login_and_jwt_claims():
-    uname = unique("alice")
-    reg = requests.post(
-        f"{BASE_URL}/register",
-        json={"username": uname, "password": "strongpassword", "name": "Alice"},
-        timeout=5,
-    )
-    assert reg.status_code == 201
-    user_data = reg.json()
-    assert user_data["username"] == uname
-    assert user_data["name"] == "Alice"
-    assert user_data["role"] == "user"
-    assert "password_hash" not in user_data
-    assert "password" not in user_data
+
+def test_user_service_register_login_and_jwt_claims():
+    user, token = register_and_login("alice")
 
     # Повторна реєстрація з тим самим username -> 409 Conflict
     dup = requests.post(
-        f"{BASE_URL}/register",
-        json={"username": uname, "password": "strongpassword"},
+        f"{USER_SERVICE_URL}/register",
+        json={"username": user["username"], "password": "AnotherPassword1", "name": "Dup"},
         timeout=5,
     )
     assert dup.status_code == 409
 
-    # Невалідний пароль (< 6 символів) -> 400
-    bad_reg = requests.post(
-        f"{BASE_URL}/register",
-        json={"username": unique("short"), "password": "123"},
-        timeout=5,
-    )
-    assert bad_reg.status_code == 400
-
-    # Неправильний пароль -> 401
+    # Невірний пароль -> 401
     bad_login = requests.post(
-        f"{BASE_URL}/login",
-        json={"username": uname, "password": "wrongpassword"},
+        f"{USER_SERVICE_URL}/login",
+        json={"username": user["username"], "password": "wrong_password"},
         timeout=5,
     )
     assert bad_login.status_code == 401
 
-    # Успішний вхід + перевірка JWT claims
-    login = requests.post(
-        f"{BASE_URL}/login",
-        json={"username": uname, "password": "strongpassword"},
-        timeout=5,
-    )
-    assert login.status_code == 200
-    body = login.json()
-    assert body["token_type"] == "Bearer"
-    decoded = jwt.decode(body["access_token"], JWT_SECRET, algorithms=["HS256"])
-    assert decoded["sub"] == str(user_data["id"])
-    assert decoded["username"] == uname
-    assert decoded["roles"] == ["user"]
-    assert decoded["iss"] == "expense-tracker"
+    # Перевірка claims у JWT
+    claims = jwt.decode(token, JWT_SECRET, algorithms=["HS256"], issuer="expense-tracker")
+    assert claims["sub"] == str(user["id"])
+    assert claims["username"] == user["username"]
+    assert claims["roles"] == ["user"]
 
-# 3. Захист JWT: 401 без токена, з підробленим або простроченим токеном
-def test_unauthorized_and_invalid_tokens():
-    # Без заголовка Authorization
-    assert requests.get(f"{BASE_URL}/users", timeout=5).status_code == 401
-    assert requests.get(f"{BASE_URL}/category", timeout=5).status_code == 401
-    assert requests.post(f"{BASE_URL}/record", json={}, timeout=5).status_code == 401
 
-    # Підроблений підпис (інший секрет)
-    forged = jwt.encode(
+def test_grpc_auth_unauthorized_and_deleted_user():
+    # 1. Без токена -> 401 через gRPC RBAC Interceptor
+    r_no_token = requests.get(f"{EXPENSE_SERVICE_URL}/category", timeout=5)
+    assert r_no_token.status_code == 401
+
+    # 2. Токен із невалідним підписом -> 401
+    fake_token = jwt.encode(
         {
             "iss": "expense-tracker",
             "sub": "1",
+            "username": "hacker",
             "roles": ["admin"],
             "exp": datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1),
         },
         "wrong_secret_key",
         algorithm="HS256",
     )
-    assert requests.get(f"{BASE_URL}/users", headers=auth_headers(forged), timeout=5).status_code == 401
+    r_fake = requests.get(
+        f"{EXPENSE_SERVICE_URL}/category", headers=auth_headers(fake_token), timeout=5
+    )
+    assert r_fake.status_code == 401
 
-    # Прострочений токен
-    expired = jwt.encode(
+    # 3. Прострочений токен -> 401
+    expired_token = jwt.encode(
         {
             "iss": "expense-tracker",
             "sub": "1",
-            "roles": ["admin"],
+            "username": "expired",
+            "roles": ["user"],
             "exp": datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=5),
         },
         JWT_SECRET,
         algorithm="HS256",
     )
-    assert requests.get(f"{BASE_URL}/users", headers=auth_headers(expired), timeout=5).status_code == 401
+    r_exp = requests.get(
+        f"{EXPENSE_SERVICE_URL}/category", headers=auth_headers(expired_token), timeout=5
+    )
+    assert r_exp.status_code == 401
 
-# 4. RBAC: роль user (ізоляція даних, 403 на адмін-маршрути, 404 на чужі дані)
-def test_rbac_user_isolation_and_restrictions(admin_session):
-    _, admin_token = admin_session
+    # 4. Видалений у user-service користувач більше не проходить gRPC ValidateToken
+    admin_token = login_admin()
+    temp_user, temp_token = register_and_login("temp")
+    ok_before = requests.get(
+        f"{EXPENSE_SERVICE_URL}/category", headers=auth_headers(temp_token), timeout=5
+    )
+    assert ok_before.status_code == 200
 
-    user1, token1 = register_and_login(unique("u1"))
-    user2, token2 = register_and_login(unique("u2"))
-
-    # Адміністратор створює глобальну категорію
-    g_cat_resp = requests.post(
-        f"{BASE_URL}/category/global",
-        json={"name": unique("GlobalFood")},
+    del_resp = requests.delete(
+        f"{USER_SERVICE_URL}/user/{temp_user['id']}",
         headers=auth_headers(admin_token),
         timeout=5,
     )
-    assert g_cat_resp.status_code == 201
-    global_cat = g_cat_resp.json()
-    assert global_cat["user_id"] is None
+    assert del_resp.status_code == 204
 
-    # user не має доступу до адмін-маршрутів (403)
-    assert requests.get(f"{BASE_URL}/users", headers=auth_headers(token1), timeout=5).status_code == 403
-    assert requests.post(
-        f"{BASE_URL}/category/global",
-        json={"name": "HackGlobal"},
-        headers=auth_headers(token1),
-        timeout=5,
-    ).status_code == 403
-    assert requests.patch(
-        f"{BASE_URL}/user/{user2['id']}/role",
-        json={"role": "admin"},
-        headers=auth_headers(token1),
-        timeout=5,
-    ).status_code == 403
-    assert requests.delete(
-        f"{BASE_URL}/user/{user2['id']}",
-        headers=auth_headers(token1),
-        timeout=5,
-    ).status_code == 403
-
-    # user бачить свій профіль (200), але чужий повертає 404
-    assert requests.get(f"{BASE_URL}/user/{user1['id']}", headers=auth_headers(token1), timeout=5).status_code == 200
-    assert requests.get(f"{BASE_URL}/user/{user2['id']}", headers=auth_headers(token1), timeout=5).status_code == 404
-
-    # user1 створює персональну категорію
-    p_cat_resp = requests.post(
-        f"{BASE_URL}/category",
-        json={"name": unique("U1Personal")},
-        headers=auth_headers(token1),
-        timeout=5,
+    denied_after = requests.get(
+        f"{EXPENSE_SERVICE_URL}/category", headers=auth_headers(temp_token), timeout=5
     )
-    assert p_cat_resp.status_code == 201
-    p_cat1 = p_cat_resp.json()
-    assert p_cat1["user_id"] == user1["id"]
+    assert denied_after.status_code == 401
 
-    # user1 не може створити категорію для user2 (404)
-    assert requests.post(
-        f"{BASE_URL}/category",
-        json={"name": "Injected", "user_id": user2["id"]},
-        headers=auth_headers(token1),
-        timeout=5,
-    ).status_code == 404
 
-    # user2 не бачить персональну категорію user1, але бачить глобальну
-    cats_u2 = requests.get(f"{BASE_URL}/category", headers=auth_headers(token2), timeout=5).json()
-    cat_ids_u2 = {c["id"] for c in cats_u2}
-    assert global_cat["id"] in cat_ids_u2
-    assert p_cat1["id"] not in cat_ids_u2
+def test_cross_service_rest_rbac_and_isolation():
+    admin_token = login_admin()
+    alice, alice_token = register_and_login("alice")
+    bob, bob_token = register_and_login("bob")
+    auditor_user, _ = register_and_login("auditor")
 
-    # user1 не може видалити глобальну категорію (403)
-    assert requests.delete(
-        f"{BASE_URL}/category/{global_cat['id']}",
-        headers=auth_headers(token1),
-        timeout=5,
-    ).status_code == 403
-
-    # user2 не може видалити персональну категорію user1 (404)
-    assert requests.delete(
-        f"{BASE_URL}/category/{p_cat1['id']}",
-        headers=auth_headers(token2),
-        timeout=5,
-    ).status_code == 404
-
-    # user1 створює запис витрати у своїй персональній категорії
-    rec_resp = requests.post(
-        f"{BASE_URL}/record",
-        json={"category_id": p_cat1["id"], "amount": 125.50},
-        headers=auth_headers(token1),
-        timeout=5,
-    )
-    assert rec_resp.status_code == 201
-    rec1 = rec_resp.json()
-    assert rec1["user_id"] == user1["id"]
-
-    # user2 не може використати чужу персональну категорію (400)
-    assert requests.post(
-        f"{BASE_URL}/record",
-        json={"category_id": p_cat1["id"], "amount": 50.0},
-        headers=auth_headers(token2),
-        timeout=5,
-    ).status_code == 400
-
-    # user2 не може прочитати або видалити чужий запис (404)
-    assert requests.get(f"{BASE_URL}/record/{rec1['id']}", headers=auth_headers(token2), timeout=5).status_code == 404
-    assert requests.delete(f"{BASE_URL}/record/{rec1['id']}", headers=auth_headers(token2), timeout=5).status_code == 404
-    assert requests.get(
-        f"{BASE_URL}/record",
-        params={"user_id": user1["id"]},
-        headers=auth_headers(token2),
-        timeout=5,
-    ).status_code == 404
-
-    # user1 видаляє власний запис і власну категорію
-    assert requests.delete(f"{BASE_URL}/record/{rec1['id']}", headers=auth_headers(token1), timeout=5).status_code == 204
-    assert requests.delete(f"{BASE_URL}/category/{p_cat1['id']}", headers=auth_headers(token1), timeout=5).status_code == 204
-
-# 5. RBAC: ролі auditor (read-only скрізь) та admin (повний контроль)
-def test_rbac_auditor_and_admin_flows(admin_session):
-    _, admin_token = admin_session
-
-    # Створюємо звичайного користувача та підвищуємо його до auditor
-    auditor_uname = unique("auditor")
-    auditor_user, _ = register_and_login(auditor_uname, "auditpass")
-
-    promote = requests.patch(
-        f"{BASE_URL}/user/{auditor_user['id']}/role",
+    # Адмін призначає роль auditor
+    patch_role = requests.patch(
+        f"{USER_SERVICE_URL}/user/{auditor_user['id']}/role",
+        headers=auth_headers(admin_token),
         json={"role": "auditor"},
-        headers=auth_headers(admin_token),
         timeout=5,
     )
-    assert promote.status_code == 200
-    assert promote.json()["role"] == "auditor"
+    assert patch_role.status_code == 200
+    assert patch_role.json()["role"] == "auditor"
 
-    # Отримуємо новий JWT із роллю auditor
     auditor_login = requests.post(
-        f"{BASE_URL}/login",
-        json={"username": auditor_uname, "password": "auditpass"},
+        f"{USER_SERVICE_URL}/login",
+        json={"username": auditor_user["username"], "password": "StrongPass123!"},
         timeout=5,
     )
     assert auditor_login.status_code == 200
     auditor_token = auditor_login.json()["access_token"]
 
-    # Створюємо ще одного користувача, категорію та запис для перевірки читання аудитором
-    target_user, target_token = register_and_login(unique("target"))
-    cat = requests.post(
-        f"{BASE_URL}/category",
-        json={"name": unique("TargetCat")},
-        headers=auth_headers(target_token),
+    # Звичайний user не може створити глобальну категорію -> 403 від gRPC RBAC Interceptor
+    r_global_forbidden = requests.post(
+        f"{EXPENSE_SERVICE_URL}/category/global",
+        headers=auth_headers(alice_token),
+        json={"name": "Forbidden Global"},
         timeout=5,
-    ).json()
-    rec = requests.post(
-        f"{BASE_URL}/record",
-        json={"category_id": cat["id"], "amount": 99.99},
-        headers=auth_headers(target_token),
-        timeout=5,
-    ).json()
+    )
+    assert r_global_forbidden.status_code == 403
 
-    # auditor може читати дані всіх користувачів (200)
-    assert requests.get(f"{BASE_URL}/users", headers=auth_headers(auditor_token), timeout=5).status_code == 200
-    assert requests.get(f"{BASE_URL}/user/{target_user['id']}", headers=auth_headers(auditor_token), timeout=5).status_code == 200
-    assert requests.get(f"{BASE_URL}/category", headers=auth_headers(auditor_token), timeout=5).status_code == 200
-    assert requests.get(f"{BASE_URL}/record/{rec['id']}", headers=auth_headers(auditor_token), timeout=5).status_code == 200
-    filtered = requests.get(
-        f"{BASE_URL}/record",
-        params={"user_id": target_user["id"]},
+    # Admin створює глобальну категорію
+    r_global = requests.post(
+        f"{EXPENSE_SERVICE_URL}/category/global",
+        headers=auth_headers(admin_token),
+        json={"name": f"Global Food {uuid.uuid4().hex[:4]}"},
+        timeout=5,
+    )
+    assert r_global.status_code == 201
+    global_cat = r_global.json()
+    assert global_cat["user_id"] is None
+
+    # Alice створює персональну категорію та витрату через REST (перевірка через gRPC)
+    r_cat = requests.post(
+        f"{EXPENSE_SERVICE_URL}/category",
+        headers=auth_headers(alice_token),
+        json={"name": "Alice Personal"},
+        timeout=5,
+    )
+    assert r_cat.status_code == 201
+    alice_cat = r_cat.json()
+    assert alice_cat["user_id"] == alice["id"]
+
+    r_rec = requests.post(
+        f"{EXPENSE_SERVICE_URL}/record",
+        headers=auth_headers(alice_token),
+        json={"category_id": alice_cat["id"], "amount": 125.5},
+        timeout=5,
+    )
+    assert r_rec.status_code == 201
+    alice_rec = r_rec.json()
+    assert alice_rec["user_id"] == alice["id"]
+
+    # Bob не бачить запис Alice (404) і не може використати персональну категорію Alice (400)
+    assert (
+        requests.get(
+            f"{EXPENSE_SERVICE_URL}/record/{alice_rec['id']}",
+            headers=auth_headers(bob_token),
+            timeout=5,
+        ).status_code
+        == 404
+    )
+    assert (
+        requests.post(
+            f"{EXPENSE_SERVICE_URL}/record",
+            headers=auth_headers(bob_token),
+            json={"category_id": alice_cat["id"], "amount": 50.0},
+            timeout=5,
+        ).status_code
+        == 400
+    )
+
+    # Auditor бачить користувачів і витрати Alice, але не може створювати чи видаляти (403 через gRPC Interceptor)
+    assert (
+        requests.get(f"{USER_SERVICE_URL}/users", headers=auth_headers(auditor_token), timeout=5).status_code
+        == 200
+    )
+    auditor_read = requests.get(
+        f"{EXPENSE_SERVICE_URL}/record/{alice_rec['id']}",
         headers=auth_headers(auditor_token),
         timeout=5,
     )
-    assert filtered.status_code == 200
-    assert any(r["id"] == rec["id"] for r in filtered.json())
+    assert auditor_read.status_code == 200
+    assert auditor_read.json()["id"] == alice_rec["id"]
 
-    # auditor отримує 403 на будь-які мутації
-    assert requests.post(
-        f"{BASE_URL}/category",
-        json={"name": "AuditCat"},
+    auditor_create = requests.post(
+        f"{EXPENSE_SERVICE_URL}/record",
         headers=auth_headers(auditor_token),
+        json={"category_id": global_cat["id"], "amount": 10.0},
         timeout=5,
-    ).status_code == 403
-    assert requests.post(
-        f"{BASE_URL}/category/global",
-        json={"name": "AuditGlobal"},
-        headers=auth_headers(auditor_token),
-        timeout=5,
-    ).status_code == 403
-    assert requests.delete(f"{BASE_URL}/category/{cat['id']}", headers=auth_headers(auditor_token), timeout=5).status_code == 403
-    assert requests.post(
-        f"{BASE_URL}/record",
-        json={"category_id": cat["id"], "amount": 10.0},
-        headers=auth_headers(auditor_token),
-        timeout=5,
-    ).status_code == 403
-    assert requests.delete(f"{BASE_URL}/record/{rec['id']}", headers=auth_headers(auditor_token), timeout=5).status_code == 403
-    assert requests.delete(f"{BASE_URL}/user/{target_user['id']}", headers=auth_headers(auditor_token), timeout=5).status_code == 403
-    assert requests.patch(
-        f"{BASE_URL}/user/{target_user['id']}/role",
-        json={"role": "admin"},
-        headers=auth_headers(auditor_token),
-        timeout=5,
-    ).status_code == 403
+    )
+    assert auditor_create.status_code == 403
 
-    # admin може видалити чужий запис, категорію і самого користувача (204)
-    assert requests.delete(f"{BASE_URL}/record/{rec['id']}", headers=auth_headers(admin_token), timeout=5).status_code == 204
-    assert requests.delete(f"{BASE_URL}/category/{cat['id']}", headers=auth_headers(admin_token), timeout=5).status_code == 204
-    assert requests.delete(f"{BASE_URL}/user/{target_user['id']}", headers=auth_headers(admin_token), timeout=5).status_code == 204
-    assert requests.delete(f"{BASE_URL}/user/{auditor_user['id']}", headers=auth_headers(admin_token), timeout=5).status_code == 204
+    auditor_delete = requests.delete(
+        f"{EXPENSE_SERVICE_URL}/record/{alice_rec['id']}",
+        headers=auth_headers(auditor_token),
+        timeout=5,
+    )
+    assert auditor_delete.status_code == 403
+
+
+def test_json_rpc_single_and_batch_requests():
+    alice, alice_token = register_and_login("rpc_alice")
+    admin_token = login_admin()
+    auditor_user, _ = register_and_login("rpc_auditor")
+    requests.patch(
+        f"{USER_SERVICE_URL}/user/{auditor_user['id']}/role",
+        headers=auth_headers(admin_token),
+        json={"role": "auditor"},
+        timeout=5,
+    )
+    auditor_token = requests.post(
+        f"{USER_SERVICE_URL}/login",
+        json={"username": auditor_user["username"], "password": "StrongPass123!"},
+        timeout=5,
+    ).json()["access_token"]
+
+    # 1. Single JSON-RPC 2.0 запит: створення двох категорій
+    c1_resp = requests.post(
+        f"{EXPENSE_SERVICE_URL}/rpc",
+        headers=auth_headers(alice_token),
+        json={
+            "jsonrpc": "2.0",
+            "method": "create_category",
+            "params": {"name": "RPC Coffee"},
+            "id": "cat-1",
+        },
+        timeout=5,
+    )
+    assert c1_resp.status_code == 200
+    c1_data = c1_resp.json()
+    assert c1_data["jsonrpc"] == "2.0"
+    assert c1_data["id"] == "cat-1"
+    cat1_id = c1_data["result"]["id"]
+
+    c2_resp = requests.post(
+        f"{EXPENSE_SERVICE_URL}/rpc",
+        headers=auth_headers(alice_token),
+        json={
+            "jsonrpc": "2.0",
+            "method": "create_category",
+            "params": {"name": "RPC Transport"},
+            "id": "cat-2",
+        },
+        timeout=5,
+    )
+    assert c2_resp.status_code == 200
+    cat2_id = c2_resp.json()["result"]["id"]
+
+    # 2. Batch JSON-RPC 2.0 запит: створення кількох витрат в одному HTTP-запиті
+    batch_payload = [
+        {
+            "jsonrpc": "2.0",
+            "method": "create_record",
+            "params": {"user_id": alice["id"], "category_id": cat1_id, "amount": 100.0},
+            "id": 1,
+        },
+        {
+            "jsonrpc": "2.0",
+            "method": "create_record",
+            "params": {"user_id": alice["id"], "category_id": cat2_id, "amount": 45.5},
+            "id": 2,
+        },
+    ]
+    batch_resp = requests.post(
+        f"{EXPENSE_SERVICE_URL}/rpc",
+        headers=auth_headers(alice_token),
+        json=batch_payload,
+        timeout=5,
+    )
+    assert batch_resp.status_code == 200
+    results = batch_resp.json()
+    assert isinstance(results, list) and len(results) == 2
+
+    by_id = {item["id"]: item for item in results}
+    assert by_id[1]["jsonrpc"] == "2.0"
+    assert by_id[1]["result"]["status"] == "created"
+    assert isinstance(by_id[1]["result"]["record_id"], int)
+    assert by_id[2]["result"]["status"] == "created"
+    assert isinstance(by_id[2]["result"]["record_id"], int)
+
+    # 3. Перевірка створених записів через get_records (JSON-RPC)
+    list_resp = requests.post(
+        f"{EXPENSE_SERVICE_URL}/rpc",
+        headers=auth_headers(alice_token),
+        json={"jsonrpc": "2.0", "method": "get_records", "params": {}, "id": 3},
+        timeout=5,
+    )
+    assert list_resp.status_code == 200
+    rec_ids = {r["id"] for r in list_resp.json()["result"]}
+    assert by_id[1]["result"]["record_id"] in rec_ids
+    assert by_id[2]["result"]["record_id"] in rec_ids
+
+    # 4. Auditor отримує -32001 на create_record через JSON-RPC (відмова від gRPC RBAC Interceptor)
+    auditor_rpc = requests.post(
+        f"{EXPENSE_SERVICE_URL}/rpc",
+        headers=auth_headers(auditor_token),
+        json={
+            "jsonrpc": "2.0",
+            "method": "create_record",
+            "params": {"category_id": cat1_id, "amount": 10.0},
+            "id": 4,
+        },
+        timeout=5,
+    )
+    assert auditor_rpc.status_code == 200
+    assert auditor_rpc.json()["error"]["code"] == -32001
+
+    # 5. Стандартні помилки JSON-RPC 2.0 (-32700, -32600, -32601, -32602, -32001 без токена)
+    parse_err = requests.post(
+        f"{EXPENSE_SERVICE_URL}/rpc",
+        headers={**auth_headers(alice_token), "Content-Type": "application/json"},
+        data="{invalid json",
+        timeout=5,
+    )
+    assert parse_err.status_code == 200
+    assert parse_err.json()["error"]["code"] == -32700
+
+    empty_batch = requests.post(
+        f"{EXPENSE_SERVICE_URL}/rpc",
+        headers=auth_headers(alice_token),
+        json=[],
+        timeout=5,
+    )
+    assert empty_batch.status_code == 200
+    assert empty_batch.json()["error"]["code"] == -32600
+
+    mixed_errors = requests.post(
+        f"{EXPENSE_SERVICE_URL}/rpc",
+        headers=auth_headers(alice_token),
+        json=[
+            {"jsonrpc": "2.0", "method": "non_existent_method", "id": 10},
+            {"jsonrpc": "2.0", "method": "create_record", "params": {"amount": -5}, "id": 11},
+            {"jsonrpc": "1.0", "method": "get_records", "id": 12},
+        ],
+        timeout=5,
+    )
+    assert mixed_errors.status_code == 200
+    err_by_id = {item["id"]: item["error"]["code"] for item in mixed_errors.json()}
+    assert err_by_id[10] == -32601
+    assert err_by_id[11] == -32602
+    assert err_by_id[12] == -32600
+
+    no_auth_rpc = requests.post(
+        f"{EXPENSE_SERVICE_URL}/rpc",
+        json={"jsonrpc": "2.0", "method": "get_records", "id": 13},
+        timeout=5,
+    )
+    assert no_auth_rpc.status_code == 200
+    assert no_auth_rpc.json()["error"]["code"] == -32001

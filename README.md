@@ -1,21 +1,22 @@
-# C++ Web Service — Expense Tracker REST API
+# C++ Web Service — Expense Tracker (REST / gRPC / JSON-RPC 2.0)
 
 Вебсервіс на мові C++, розроблений у межах курсу *«Технології розроблення серверних компонентів»*:
 * **Лабораторна робота №1:** Налаштування середовища, Docker Compose, Healthcheck API, керування залежностями (`vcpkg`) та GitHub Actions CI.
 * **Лабораторна робота №2:** Проєктування базового RESTful API (`User`, `Category`, `Record`) зі збереженням даних в оперативній пам'яті (**In-Memory**) та тестування через **Bruno OpenCollection**.
 * **Лабораторна робота №3:** Інтеграція реляційної БД **PostgreSQL 16**, ORM-шару (`libpqxx`), версіонованих SQL-міграцій, DTO-валідації та бізнес-логіки згідно індивідуального варіанта (**Варіант №2**).
 * **Лабораторна робота №4:** Реалізація реєстрації та автентифікації користувачів (**Argon2id** + **JWT HS256**), рольового розмежування доступу (**RBAC**: `user`, `auditor`, `admin`) та інтеграційних тестів на **Pytest** у CI/CD.
+* **Лабораторна робота №5:** Мікросервісна декомпозиція на `user-service` та `expense-service` з незалежними базами даних (`user_db`, `expense_db`), синхронна міжсервісна авторизація через **gRPC** + **`RBACServerInterceptor`** та реалізація протоколу **JSON-RPC 2.0** (`POST /rpc`, single & batch).
 
 ---
 
 ## Стек технологій
 * **Мова програмування:** `C++`
 * **Веб-фреймворк:** `Crow`
+* **Міжсервісна взаємодія та RPC:** `gRPC` (`libgrpc++`), `Protocol Buffers`, `JSON-RPC 2.0`
 * **База даних та ORM:** `PostgreSQL 16`, `libpqxx`
 * **Безпека та автентифікація:** `libsodium` (Argon2id), `jwt-cpp`, `nlohmann-json`
-* **Система збірки:** `CMake / Ninja`
-* **Менеджер залежностей:** `vcpkg`
-* **Контейнеризація:** `Docker, Docker Compose`
+* **Система збірки:** `CMake / Ninja` (`vcpkg` у ЛР №1–4; системні пакети Ubuntu 24.04 + multi-stage Docker у ЛР №5)
+* **Контейнеризація:** `Docker`, `Docker Compose`
 * **CI/CD:** `GitHub Actions`
 * **Тестування API:** `Pytest`, `Bruno OpenCollection`
 
@@ -228,44 +229,160 @@ JWT містить claims `iss` (`"expense-tracker"`), `sub` (ID користу�
 
 ---
 
+# Лабораторна робота №5
+### Мікросервісна декомпозиція, gRPC RBAC Interceptor та JSON-RPC 2.0
+
+У межах **Лабораторної роботи №5** моноліт декомпозовано на два незалежні мікросервіси з автономними базами даних (патерн **Database-per-Service**), синхронною міжсервісною авторизацією через **gRPC** та підтримкою **JSON-RPC 2.0**.
+
+### Архітектура мікросервісів
+
+```text
+                       ┌───────────────────────────────────────┐
+                       │             Клієнт / Тести            │
+                       └──────────┬──────────────────┬─────────┘
+                                  │ HTTP :8081       │ HTTP :8082
+                                  │ (REST)           │ (REST + JSON-RPC 2.0 /rpc)
+                                  ▼                  ▼
+                     ┌────────────────────┐    ┌────────────────────┐
+                     │    user-service    │◄───│  expense-service   │
+                     │                    │gRPC│                    │
+                     │ • Crow HTTP :8081  │:50051 • Crow HTTP :8082 │
+                     │ • gRPC AuthService │    │ • AuthGrpcClient   │
+                     │ • RBAC Interceptor │    │ • JsonRpcDispatcher│
+                     │ • Argon2id + JWT   │    │ • Categories/Recs  │
+                     └─────────┬──────────┘    └─────────┬──────────┘
+                               │                         │
+                               ▼                         ▼
+                     ┌────────────────────┐    ┌────────────────────┐
+                     │      user_db       │    │     expense_db     │
+                     │   PostgreSQL 16    │    │   PostgreSQL 16    │
+                     │   (таблиця users)  │    │ (categories,       │
+                     │                    │    │  records)          │
+                     └────────────────────┘    └────────────────────┘
+```
+
+| Сервіс | Порти | База даних | Зона відповідальності |
+| :--- | :--- | :--- | :--- |
+| **`user-service`** | HTTP `:8081`, gRPC `:50051` | `user_db` | Реєстрація, Argon2id, JWT (HS256), керування ролями, gRPC `AuthService.ValidateToken` + `RBACServerInterceptor` |
+| **`expense-service`** | HTTP `:8082` | `expense_db` | Персональні та глобальні категорії (Варіант №2), витрати без FK на `users`, REST API, JSON-RPC 2.0 (`POST /rpc`), gRPC-клієнт до `user-service` |
+
+### Структура репозиторію
+
+```text
+.
+├── proto/
+│   └── auth.proto                              # Protobuf-контракт AuthService (ValidateToken)
+├── services/
+│   ├── user-service/
+│   │   ├── Dockerfile
+│   │   ├── CMakeLists.txt
+│   │   ├── migrations/V1__init_users.sql
+│   │   └── src/                                # main.cpp, auth.hpp, grpc_server.hpp, orm.hpp, models.hpp, schemas.hpp, migrator.hpp
+│   └── expense-service/
+│       ├── Dockerfile
+│       ├── CMakeLists.txt
+│       ├── migrations/V1__init_expenses.sql
+│       └── src/                                # main.cpp, grpc_client.hpp, json_rpc.hpp, orm.hpp, models.hpp, migrator.hpp
+├── tests/
+│   ├── requirements.txt
+│   └── test_api.py
+├── .github/workflows/ci.yml
+└── docker-compose.yml
+```
+
+### Міжсервісна взаємодія (gRPC + `RBACServerInterceptor`)
+`expense-service` не зберігає `JWT_SECRET_KEY` і не звертається до `user_db`. Для кожного захищеного REST- або JSON-RPC-запиту виконується такий ланцюг:
+1. `expense-service` вилучає `Bearer`-токен із заголовка `Authorization` і викликає gRPC-метод `auth.AuthService/ValidateToken` на `user_service:50051`, передаючи `authorization` та `x-required-roles` у **gRPC Metadata**.
+2. **`RBACServerInterceptor`** у `user-service` перехоплює виклик на етапі `POST_RECV_INITIAL_METADATA`, валідує підпис/термін дії JWT і дозволені ролі:
+   * при невалідному або відсутньому токені повертає `UNAUTHENTICATED` (HTTP `401` / JSON-RPC `-32001`);
+   * при недостатніх правах повертає `PERMISSION_DENIED` (HTTP `403` / JSON-RPC `-32001`).
+3. Обробник `AuthGrpcServiceImpl::ValidateToken` додатково перевіряє існування користувача та актуальну роль у `user_db` (токен видаленого користувача відхиляється одразу).
+
+### JSON-RPC 2.0 (`POST http://localhost:8082/rpc`)
+Ендпоінт підтримує одиночні запити (**single**), пакетні масиви (**batch**) та нотифікації без поля `id` (`204 No Content`).
+
+| Метод | Дозволені ролі | Параметри (`params`) |
+| :--- | :--- | :--- |
+| `create_category` | `user`, `admin` | `{"name": "string", "user_id"?: int \| null}` |
+| `create_global_category` | `admin` | `{"name": "string"}` |
+| `get_categories` | `user`, `auditor`, `admin` | `{"user_id"?: int}` |
+| `create_record` | `user`, `admin` | `{"category_id": int, "amount": number, "user_id"?: int}` |
+| `get_records` | `user`, `auditor`, `admin` | `{"user_id"?: int, "category_id"?: int}` |
+| `get_record` | `user`, `auditor`, `admin` | `{"record_id": int}` |
+| `delete_record` | `user`, `admin` | `{"record_id": int}` |
+
+* **Коди помилок:** `-32700` (Parse error), `-32600` (Invalid Request), `-32601` (Method not found), `-32602` (Invalid params), `-32001` (Auth / RBAC denied), `-32002` (Resource not found / Category access denied).
+
+* **Приклад пакетного запиту (Batch) `POST /rpc`:**
+  ```json
+  [
+    {
+      "jsonrpc": "2.0",
+      "method": "create_record",
+      "params": { "category_id": 1, "amount": 100.0 },
+      "id": 1
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "get_records",
+      "params": {},
+      "id": 2
+    }
+  ]
+  ```
+
+### Змінні оточення (ЛР №5)
+
+| Змінна | Сервіс | Значення за замовчуванням |
+| :--- | :--- | :--- |
+| `DATABASE_URL` | обидва | `postgresql://postgres:postgres_password@user_db:5432/user_db` / `...@expense_db:5432/expense_db` |
+| `HTTP_PORT` | обидва | `8081` (`user-service`), `8082` (`expense-service`) |
+| `GRPC_PORT` | `user-service` | `50051` |
+| `JWT_SECRET_KEY` | `user-service` | `dev_jwt_secret_key_change_in_prod` |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `user-service` | `admin` / `admin123` |
+| `USER_SERVICE_GRPC_ADDR` | `expense-service` | `user_service:50051` |
+| `TEST_FROZEN_TIME` | обидва | *(не задано — системний час)* |
+
+---
+
 ## Інструкція локального запуску через Docker Compose
 
-### Вимоги:
-* Встановлений `Docker Desktop`.
+### Вимоги
+* Встановлений `Docker Desktop` (Docker Compose v2).
 * `git` для клонування репозиторію.
 
 ### Кроки запуску
 
-1. Клонування репозиторію
-
+1. Клонування репозиторію:
 ```bash
-git clone https://github.com/https://github.com/LunamDiaboli/cpp-web-service.git
+git clone [https://github.com/LunamDiaboli/cpp-web-service.git](https://github.com/LunamDiaboli/cpp-web-service.git)
 cd cpp-web-service
 ```
 
-2. Запустіть контейнер
-
+2. Збірка та запуск усіх 4 контейнерів (`user_db`, `expense_db`, `user_service`, `expense_service`):
 ```bash
-docker compose up --build
+docker compose up -d --build
 ```
 
-3. Для перевірки роботи сервісу перейдіть за адресами
+3. Перевірка готовності мікросервісів:
+* `http://localhost:8081/healthz/live` та `http://localhost:8081/healthz/ready` (`user-service`)
+* `http://localhost:8082/healthz/live` та `http://localhost:8082/healthz/ready` (`expense-service`)
 
-http://localhost:8080/healthz/live
-
-http://localhost:8080/healthz/ready
-
-4. Зупинити контейнери
-
+4. Зупинка контейнерів (додайте `-v` для очищення томів БД):
 ```bash
 docker compose down
 ```
 
 ---
 
-## Автоматизоване тестування API (Pytest — Лабораторна робота №4)
+## Автоматизоване тестування API (Pytest + GitHub Actions CI)
 
-У директорії `tests/` реалізовано набір інтеграційних тестів (`tests/test_api.py`), які перевіряють публічні маршрути, реєстрацію, хешування паролів, структуру JWT claims, відхилення невалідних або прострочених токенів (`401 Unauthorized`) та дотримання всіх правил RBAC для ролей `user`, `auditor` і `admin`. Цей набір автоматично виконується у пайплайні **GitHub Actions** (`.github/workflows/ci.yml`).
+У директорії `tests/` реалізовано набір інтеграційних тестів (`tests/test_api.py`), які автоматично запускаються у пайплайні **GitHub Actions** (`.github/workflows/ci.yml`) та перевіряють:
+1. Liveness/readiness проби обох мікросервісів (`8081` та `8082`).
+2. Реєстрацію, захист від дублікатів (`409`), Argon2id-паролі (`401`) та структуру JWT claims.
+3. Міжсервісну валідацію через gRPC `ValidateToken` і блокування відсутніх, підроблених, прострочених токенів та токенів видалених користувачів.
+4. Міжсервісний RBAC (`user`, `auditor`, `admin`), глобальні/персональні категорії та ізоляцію ресурсів.
+5. JSON-RPC 2.0 (`POST /rpc`): single та batch запити, відмову `auditor` через `RBACServerInterceptor` (`-32001`) та стандартні помилки протоколу (`-32700`, `-32600`, `-32601`, `-32602`).
 
 ### Локальний запуск тестів
 ```bash
@@ -277,10 +394,17 @@ pytest -v tests/
 
 ## Тестування API за допомогою Bruno OpenCollection
 
-У корені репозиторію в директорії `bruno_collection/` збережено готову колекцію запитів у відкритому форматі Bruno для перевірки всіх ендпоінтів.
+У директорії `bruno_collection/` збережено колекцію запитів Bruno, створену в межах монолітних версій (ЛР №2–4, `baseUrl = http://localhost:8080`).
 
-### Як запустити колекцію:
+### Як запустити колекцію
 1. Встановіть клієнт [Bruno](https://www.usebruno.com/).
-2. Відкрийте Bruno, натисніть **Open Collection** та оберіть папку `bruno_collection/` у корені проєкту.
-3. У правому верхньому куті вікна оберіть середовище **`Local`** (містить змінну `baseUrl = http://localhost:8080`).
-4. Запустіть локальний сервер (через Docker Compose або Visual Studio) та виконайте запити з папок `Users`, `Categories`, `Records` і `Healthcheck`.
+2. Натисніть **Open Collection** та оберіть папку `bruno_collection/` у корені проєкту.
+3. Оберіть середовище **`Local`** та виконайте запити з папок `Users`, `Categories`, `Records` і `Healthcheck` (для ЛР №5 маршрути `Users` працюють на `:8081`, а `Categories`/`Records` — на `:8082`).
+
+---
+
+## Теги версій лабораторних робіт
+* `lab1.0` — Лабораторна робота №1 (базовий HTTP-сервіс, Healthcheck, Docker, CI).
+* `lab2.0` — Лабораторна робота №2 (In-Memory REST API, Bruno OpenCollection).
+* `lab3.0` — Лабораторна робота №3 (PostgreSQL, ORM, міграції, Варіант №2).
+* `lab4.0` — Лабораторна робота №4 (Argon2id, JWT HS256, RBAC, Pytest CI).

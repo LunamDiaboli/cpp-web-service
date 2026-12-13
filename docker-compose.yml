@@ -1,38 +1,72 @@
 services:
-  postgres:
+  user_db:
     image: postgres:16-alpine
-    container_name: cpp_web_postgres
+    container_name: user_db_container
     environment:
-      POSTGRES_DB: expense_tracker
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres_password
-    ports:
-      - "5432:5432"
+      POSTGRES_DB: user_db
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - user_db_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d expense_tracker"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d user_db"]
       interval: 5s
       timeout: 5s
       retries: 10
-    restart: unless-stopped
 
-  web_service:
+  expense_db:
+    image: postgres:16-alpine
+    container_name: expense_db_container
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres_password
+      POSTGRES_DB: expense_db
+    volumes:
+      - expense_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d expense_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  user_service:
     build:
       context: .
-      dockerfile: Dockerfile
-    container_name: cpp_web_service_container
+      dockerfile: services/user-service/Dockerfile
+    container_name: user_service_container
+    ports:
+      - "8081:8081"
+      - "50051:50051"
     environment:
-      DATABASE_URL: postgresql://postgres:postgres_password@postgres:5432/expense_tracker
+      DATABASE_URL: postgresql://postgres:postgres_password@user_db:5432/user_db
+      HTTP_PORT: "8081"
+      GRPC_PORT: "50051"
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev_jwt_secret_key_change_in_prod}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
-    ports:
-      - "8080:8080"
+      TEST_FROZEN_TIME: ${TEST_FROZEN_TIME:-}
     depends_on:
-      postgres:
+      user_db:
         condition: service_healthy
-    restart: unless-stopped
+
+  expense_service:
+    build:
+      context: .
+      dockerfile: services/expense-service/Dockerfile
+    container_name: expense_service_container
+    ports:
+      - "8082:8082"
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres_password@expense_db:5432/expense_db
+      HTTP_PORT: "8082"
+      USER_SERVICE_GRPC_ADDR: user_service:50051
+      TEST_FROZEN_TIME: ${TEST_FROZEN_TIME:-}
+    depends_on:
+      expense_db:
+        condition: service_healthy
+      user_service:
+        condition: service_started
 
 volumes:
-  postgres_data:
+  user_db_data:
+  expense_db_data:
