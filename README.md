@@ -1,4 +1,4 @@
-# C++ Web Service — Expense Tracker (REST / gRPC / JSON-RPC 2.0)
+# C++ Web Service — Expense Tracker (REST / gRPC / JSON-RPC 2.0 / OpenTelemetry)
 
 Вебсервіс на мові C++, розроблений у межах курсу *«Технології розроблення серверних компонентів»*:
 * **Лабораторна робота №1:** Налаштування середовища, Docker Compose, Healthcheck API, керування залежностями (`vcpkg`) та GitHub Actions CI.
@@ -6,16 +6,18 @@
 * **Лабораторна робота №3:** Інтеграція реляційної БД **PostgreSQL 16**, ORM-шару (`libpqxx`), версіонованих SQL-міграцій, DTO-валідації та бізнес-логіки згідно індивідуального варіанта (**Варіант №2**).
 * **Лабораторна робота №4:** Реалізація реєстрації та автентифікації користувачів (**Argon2id** + **JWT HS256**), рольового розмежування доступу (**RBAC**: `user`, `auditor`, `admin`) та інтеграційних тестів на **Pytest** у CI/CD.
 * **Лабораторна робота №5:** Мікросервісна декомпозиція на `user-service` та `expense-service` з незалежними базами даних (`user_db`, `expense_db`), синхронна міжсервісна авторизація через **gRPC** + **`RBACServerInterceptor`** та реалізація протоколу **JSON-RPC 2.0** (`POST /rpc`, single & batch).
+* **Лабораторна робота №6:** Спостережуваність (**Observability**) на базі **CNCF OpenTelemetry C++ SDK (`v1.17.0`)**: розподілене трасування з W3C Trace Context через HTTP та gRPC Metadata (**Jaeger**), технічні та бізнес-метрики (**OTel Collector** → **Prometheus** → **Grafana**), структуровані JSON-логи з кореляцією `trace_id`/`span_id` та автоматизовані Observability-тести в CI.
 
 ---
 
 ## Стек технологій
-* **Мова програмування:** `C++`
+* **Мова програмування:** `C++20`
 * **Веб-фреймворк:** `Crow`
 * **Міжсервісна взаємодія та RPC:** `gRPC` (`libgrpc++`), `Protocol Buffers`, `JSON-RPC 2.0`
 * **База даних та ORM:** `PostgreSQL 16`, `libpqxx`
 * **Безпека та автентифікація:** `libsodium` (Argon2id), `jwt-cpp`, `nlohmann-json`
-* **Система збірки:** `CMake / Ninja` (`vcpkg` у ЛР №1–4; системні пакети Ubuntu 24.04 + multi-stage Docker у ЛР №5)
+* **Спостережуваність (Observability):** `OpenTelemetry C++ SDK (v1.17.0)`, `OpenTelemetry Collector`, `Jaeger`, `Prometheus`, `Grafana`
+* **Система збірки:** `CMake / Ninja` (`vcpkg` у ЛР №1–4; системні пакети Ubuntu 24.04 + multi-stage Docker у ЛР №5–6)
 * **Контейнеризація:** `Docker`, `Docker Compose`
 * **CI/CD:** `GitHub Actions`
 * **Тестування API:** `Pytest`, `Bruno OpenCollection`
@@ -29,8 +31,7 @@
 | Ендпоінт | HTTP Метод | Статус | Опис / JSON-структура |
 | :--- | :---: | :---: | :--- |
 | `/healthz/live` | `GET` | `200 OK` | **Liveness Probe** — перевірка виконання процесу застосунку |
-| `/healthz/ready` | `GET` | `200 OK` | **Readiness Probe** — перевірка готовністі обробляти трафік |
-
+| `/healthz/ready` | `GET` | `200 OK` | **Readiness Probe** — перевірка готовності обробляти трафік |
 
 Приклади JSON-відповідей:
 
@@ -42,7 +43,7 @@
   }
   ```
 
-  * **GET `/healthz/live`**
+* **GET `/healthz/ready`**
   ```json
   {
     "status": "ready",
@@ -56,6 +57,7 @@
 ## Лабораторна робота №2
 ### RESTful-ендпоінти системи обліку витрат
 Усі дані зберігаються в потокобезпечному In-Memory сховищі протягом життєвого циклу процесу.
+
 ### 1. Користувачі (`User`)
 
 | Ендпоінт | HTTP Метод | Коди відповіді | Опис |
@@ -137,6 +139,8 @@
 * **Оновлені маршрути категорій:**
   * `POST /category` — приймає необов'язкове поле `user_id` (якщо не передано або `null` — створюється глобальна категорія).
   * `GET /category?user_id=<id>` — повертає глобальні категорії та персональні категорії вказаного користувача (без параметра — лише глобальні).
+
+---
 
 ## Лабораторна робота №4
 ### Автентифікація (Argon2id + JWT HS256), авторизація (RBAC) та інтеграційні тести
@@ -266,30 +270,6 @@ JWT містить claims `iss` (`"expense-tracker"`), `sub` (ID користу�
 | **`user-service`** | HTTP `:8081`, gRPC `:50051` | `user_db` | Реєстрація, Argon2id, JWT (HS256), керування ролями, gRPC `AuthService.ValidateToken` + `RBACServerInterceptor` |
 | **`expense-service`** | HTTP `:8082` | `expense_db` | Персональні та глобальні категорії (Варіант №2), витрати без FK на `users`, REST API, JSON-RPC 2.0 (`POST /rpc`), gRPC-клієнт до `user-service` |
 
-### Структура репозиторію
-
-```text
-.
-├── proto/
-│   └── auth.proto                              # Protobuf-контракт AuthService (ValidateToken)
-├── services/
-│   ├── user-service/
-│   │   ├── Dockerfile
-│   │   ├── CMakeLists.txt
-│   │   ├── migrations/V1__init_users.sql
-│   │   └── src/                                # main.cpp, auth.hpp, grpc_server.hpp, orm.hpp, models.hpp, schemas.hpp, migrator.hpp
-│   └── expense-service/
-│       ├── Dockerfile
-│       ├── CMakeLists.txt
-│       ├── migrations/V1__init_expenses.sql
-│       └── src/                                # main.cpp, grpc_client.hpp, json_rpc.hpp, orm.hpp, models.hpp, migrator.hpp
-├── tests/
-│   ├── requirements.txt
-│   └── test_api.py
-├── .github/workflows/ci.yml
-└── docker-compose.yml
-```
-
 ### Міжсервісна взаємодія (gRPC + `RBACServerInterceptor`)
 `expense-service` не зберігає `JWT_SECRET_KEY` і не звертається до `user_db`. Для кожного захищеного REST- або JSON-RPC-запиту виконується такий ланцюг:
 1. `expense-service` вилучає `Bearer`-токен із заголовка `Authorization` і викликає gRPC-метод `auth.AuthService/ValidateToken` на `user_service:50051`, передаючи `authorization` та `x-required-roles` у **gRPC Metadata**.
@@ -331,7 +311,91 @@ JWT містить claims `iss` (`"expense-tracker"`), `sub` (ID користу�
   ]
   ```
 
-### Змінні оточення (ЛР №5)
+---
+
+# Лабораторна робота №6
+### Спостережуваність (Observability): OpenTelemetry, Jaeger, Prometheus, Grafana
+
+У межах **Лабораторної роботи №6** обидва мікросервіси (`user-service` та `expense-service`) інструментовано нативним **CNCF OpenTelemetry C++ SDK (`v1.17.0`)** та інтегровано з повним стеком спостережуваності (**Traces + Metrics + Correlated JSON Logs**).
+
+### Архітектура телеметрії
+
+```text
+  ┌───────────────────┐  gRPC + W3C traceparent   ┌───────────────────┐
+  │  expense-service  │──────────────────────────►│   user-service    │
+  │  (OTel C++ SDK)   │                           │  (OTel C++ SDK)   │
+  └─────────┬─────────┘                           └─────────┬─────────┘
+            │ OTLP/HTTP (:4318)                             │ OTLP/HTTP (:4318)
+            └───────────────────────┬───────────────────────┘
+                                    ▼
+                     ┌─────────────────────────────┐
+                     │   OpenTelemetry Collector   │
+                     └──────┬───────────────┬──────┘
+                            │ OTLP/gRPC     │ Prometheus Exporter (:8889)
+                            ▼               ▼
+                     ┌─────────────┐ ┌─────────────┐
+                     │   Jaeger    │ │ Prometheus  │
+                     │ UI :16686   │ │ UI :9090    │
+                     └─────────────┘ └──────┬──────┘
+                                            │ PromQL
+                                            ▼
+                                     ┌─────────────┐
+                                     │   Grafana   │
+                                     │ UI :3000    │
+                                     └─────────────┘
+```
+
+### Компоненти стеку спостережуваності
+
+| Контейнер / Сервіс | Порти | Призначення |
+| :--- | :--- | :--- |
+| **`otel-collector`** | `:4318` (OTLP/HTTP), `:8889` (metrics) | Приймає спани та метрики від обох C++-сервісів, маршрутизує трейси у Jaeger і віддає метрики для Prometheus |
+| **`jaeger`** | `:16686` (UI & API) | Зберігання та візуалізація розподілених трасувань (`expense-service` → gRPC → `user-service` → PostgreSQL) |
+| **`prometheus`** | `:9090` (UI & API) | Збір і зберігання часових рядів (scrape `otel-collector:8889`) |
+| **`grafana`** | `:3000` (UI, `admin`/`admin`) | Автоматично налаштований Prometheus datasource та провіжнений дашборд мікросервісів |
+
+### Три стовпи Observability
+
+1. **Distributed Tracing (W3C Trace Context):**
+   * Вхідний HTTP-заголовок `traceparent` автоматично вилучається в `observe_http(...)`, а кожна відповідь містить заголовок **`X-Trace-Id`**.
+   * При міжсервісному виклику `AuthGrpcClient::validate_token` інжектить поточний W3C-контекст у **gRPC Metadata**, а `AuthGrpcServiceImpl` у `user-service` вилучає його — у результаті HTTP-, gRPC-, JSON-RPC- та DB-спани обох мікросервісів об'єднуються в єдиний трейс у Jaeger.
+2. **Metrics (RED + бізнес-метрики):**
+   * HTTP-метрики: лічильник запитів та гістограма тривалості за `method`, `route`, `status`.
+   * gRPC та JSON-RPC метрики: кількість викликів автентифікації та RPC-методів із результатом (`ok` / `error`).
+   * Бізнес-метрики витрат: кількість створених витрат і сумарна сума витрат.
+3. **Structured JSON Logs із кореляцією трасувань:**
+   * Обидва сервіси пишуть структуровані JSON-логи у `stdout`, автоматично прикріплюючи активні `trace_id` та `span_id`:
+     ```json
+     {"fields":{"duration_ms":7.68,"method":"GET","route":"/healthz/ready","status":200},"level":"INFO","message":"HTTP request completed","service":"user-service","span_id":"9c285ebff362a804","timestamp":"2026-12-14T13:24:50Z","trace_id":"b39cd1fc2d3ffd860542d38e205474f8"}
+     ```
+
+### Структура репозиторію
+
+```text
+.
+├── observability/                              # Конфігурації OTel Collector, Prometheus та Grafana provisioning
+├── proto/
+│   └── auth.proto                              # Protobuf-контракт AuthService (ValidateToken)
+├── services/
+│   ├── user-service/
+│   │   ├── Dockerfile
+│   │   ├── CMakeLists.txt
+│   │   ├── migrations/V1__init_users.sql
+│   │   └── src/                                # main.cpp, telemetry.hpp, auth.hpp, grpc_server.hpp, orm.hpp, models.hpp, schemas.hpp, migrator.hpp
+│   └── expense-service/
+│       ├── Dockerfile
+│       ├── CMakeLists.txt
+│       ├── migrations/V1__init_expenses.sql
+│       └── src/                                # main.cpp, telemetry.hpp, grpc_client.hpp, json_rpc.hpp, orm.hpp, models.hpp, migrator.hpp
+├── tests/
+│   ├── requirements.txt
+│   ├── test_api.py                             # Тести REST, gRPC RBAC, JSON-RPC 2.0
+│   └── test_observability.py                   # Тести Jaeger W3C tracing, Prometheus metrics, Grafana, JSON logs
+├── .github/workflows/ci.yml
+└── docker-compose.yml
+```
+
+### Змінні оточення (ЛР №5–6)
 
 | Змінна | Сервіс | Значення за замовчуванням |
 | :--- | :--- | :--- |
@@ -341,6 +405,7 @@ JWT містить claims `iss` (`"expense-tracker"`), `sub` (ID користу�
 | `JWT_SECRET_KEY` | `user-service` | `dev_jwt_secret_key_change_in_prod` |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `user-service` | `admin` / `admin123` |
 | `USER_SERVICE_GRPC_ADDR` | `expense-service` | `user_service:50051` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | обидва | `http://otel-collector:4318` |
 | `TEST_FROZEN_TIME` | обидва | *(не задано — системний час)* |
 
 ---
@@ -359,14 +424,17 @@ git clone [https://github.com/LunamDiaboli/cpp-web-service.git](https://github.c
 cd cpp-web-service
 ```
 
-2. Збірка та запуск усіх 4 контейнерів (`user_db`, `expense_db`, `user_service`, `expense_service`):
+2. Збірка та запуск усіх 8 контейнерів (`user_db`, `expense_db`, `user_service`, `expense_service`, `otel-collector`, `jaeger`, `prometheus`, `grafana`):
 ```bash
 docker compose up -d --build
 ```
 
-3. Перевірка готовності мікросервісів:
-* `http://localhost:8081/healthz/live` та `http://localhost:8081/healthz/ready` (`user-service`)
-* `http://localhost:8082/healthz/live` та `http://localhost:8082/healthz/ready` (`expense-service`)
+3. Перевірка готовності мікросервісів та UI спостережуваності:
+* **user-service:** `http://localhost:8081/healthz/live`, `http://localhost:8081/healthz/ready`
+* **expense-service:** `http://localhost:8082/healthz/live`, `http://localhost:8082/healthz/ready`
+* **Jaeger UI:** `http://localhost:16686`
+* **Prometheus UI:** `http://localhost:9090`
+* **Grafana UI:** `http://localhost:3000` (логін/пароль: `admin` / `admin`)
 
 4. Зупинка контейнерів (додайте `-v` для очищення томів БД):
 ```bash
@@ -375,14 +443,18 @@ docker compose down
 
 ---
 
-## Автоматизоване тестування API (Pytest + GitHub Actions CI)
+## Автоматизоване тестування API та Observability (Pytest + GitHub Actions CI)
 
-У директорії `tests/` реалізовано набір інтеграційних тестів (`tests/test_api.py`), які автоматично запускаються у пайплайні **GitHub Actions** (`.github/workflows/ci.yml`) та перевіряють:
+У директорії `tests/` реалізовано 9 інтеграційних тестів (`tests/test_api.py` та `tests/test_observability.py`), які автоматично запускаються у пайплайні **GitHub Actions** (`.github/workflows/ci.yml`) та перевіряють:
 1. Liveness/readiness проби обох мікросервісів (`8081` та `8082`).
 2. Реєстрацію, захист від дублікатів (`409`), Argon2id-паролі (`401`) та структуру JWT claims.
 3. Міжсервісну валідацію через gRPC `ValidateToken` і блокування відсутніх, підроблених, прострочених токенів та токенів видалених користувачів.
 4. Міжсервісний RBAC (`user`, `auditor`, `admin`), глобальні/персональні категорії та ізоляцію ресурсів.
 5. JSON-RPC 2.0 (`POST /rpc`): single та batch запити, відмову `auditor` через `RBACServerInterceptor` (`-32001`) та стандартні помилки протоколу (`-32700`, `-32600`, `-32601`, `-32602`).
+6. Готовність стеку спостережуваності (Jaeger, активний Prometheus scrape target, Grafana datasource і провіжнений дашборд).
+7. Наскрізну передачу W3C `traceparent` через HTTP і gRPC Metadata з перевіркою `X-Trace-Id` та об'єднаного трейсу `expense-service` + `user-service` у Jaeger API.
+8. Наявність HTTP-, JSON-RPC- та бізнес-метрик витрат у Prometheus API.
+9. Кореляцію структурованих JSON-логів із `trace_id` та `span_id`.
 
 ### Локальний запуск тестів
 ```bash
@@ -399,7 +471,7 @@ pytest -v tests/
 ### Як запустити колекцію
 1. Встановіть клієнт [Bruno](https://www.usebruno.com/).
 2. Натисніть **Open Collection** та оберіть папку `bruno_collection/` у корені проєкту.
-3. Оберіть середовище **`Local`** та виконайте запити з папок `Users`, `Categories`, `Records` і `Healthcheck` (для ЛР №5 маршрути `Users` працюють на `:8081`, а `Categories`/`Records` — на `:8082`).
+3. Оберіть середовище **`Local`** та виконайте запити з папок `Users`, `Categories`, `Records` і `Healthcheck` (для ЛР №5–6 маршрути `Users` працюють на `:8081`, а `Categories`/`Records` — на `:8082`).
 
 ---
 
@@ -408,3 +480,5 @@ pytest -v tests/
 * `lab2.0` — Лабораторна робота №2 (In-Memory REST API, Bruno OpenCollection).
 * `lab3.0` — Лабораторна робота №3 (PostgreSQL, ORM, міграції, Варіант №2).
 * `lab4.0` — Лабораторна робота №4 (Argon2id, JWT HS256, RBAC, Pytest CI).
+* `lab5.0` — Лабораторна робота №5 (мікросервіси `user-service` і `expense-service`, gRPC RBAC Interceptor, JSON-RPC 2.0).
+* `lab6.0` — Лабораторна робота №6 (OpenTelemetry C++ SDK, OTel Collector, Jaeger, Prometheus, Grafana, JSON-логи).
