@@ -2,6 +2,7 @@
 
 #include "grpc_client.hpp"
 #include "orm.hpp"
+#include "telemetry.hpp"
 
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -16,7 +17,6 @@ public:
         : auth_client_(auth_client), repo_(repo), frozen_time_(std::move(frozen_time)) {
     }
 
-    // Повертає std::nullopt лише якщо запит(и) були JSON-RPC Notification (без поля "id")
     std::optional<nlohmann::json> handle_raw_body(const std::string& raw_body,
         const std::string& bearer_token) const {
         nlohmann::json payload;
@@ -24,11 +24,13 @@ public:
             payload = nlohmann::json::parse(raw_body);
         }
         catch (...) {
+            telemetry::Manager::instance().record_jsonrpc_call("parse_error", "error");
             return make_error(nullptr, -32700, "Parse error");
         }
 
         if (payload.is_array()) {
             if (payload.empty()) {
+                telemetry::Manager::instance().record_jsonrpc_call("invalid_request", "error");
                 return make_error(nullptr, -32600, "Invalid Request: empty batch");
             }
             nlohmann::json batch_response = nlohmann::json::array();
@@ -48,6 +50,7 @@ public:
             return handle_single_request(payload, bearer_token);
         }
 
+        telemetry::Manager::instance().record_jsonrpc_call("invalid_request", "error");
         return make_error(nullptr, -32600, "Invalid Request");
     }
 
@@ -77,18 +80,21 @@ private:
     std::optional<nlohmann::json> handle_single_request(const nlohmann::json& req,
         const std::string& bearer_token) const {
         if (!req.is_object()) {
+            telemetry::Manager::instance().record_jsonrpc_call("invalid_request", "error");
             return make_error(nullptr, -32600, "Invalid Request");
         }
 
         bool is_notification = !req.contains("id");
         nlohmann::json id = is_notification ? nlohmann::json(nullptr) : req["id"];
         if (!is_notification && !(id.is_string() || id.is_number_integer() || id.is_null())) {
+            telemetry::Manager::instance().record_jsonrpc_call("invalid_request", "error");
             return make_error(nullptr, -32600, "Invalid Request: 'id' must be string, integer, or null");
         }
 
         if (!req.contains("jsonrpc") || !req["jsonrpc"].is_string() ||
             req["jsonrpc"].get<std::string>() != "2.0" ||
             !req.contains("method") || !req["method"].is_string()) {
+            telemetry::Manager::instance().record_jsonrpc_call("invalid_request", "error");
             return is_notification ? std::nullopt
                 : std::optional<nlohmann::json>(make_error(id, -32600, "Invalid Request"));
         }
@@ -96,12 +102,23 @@ private:
         std::string method = req["method"].get<std::string>();
         nlohmann::json params = req.contains("params") ? req["params"] : nlohmann::json::object();
         if (!params.is_object()) {
+            telemetry::Manager::instance().record_jsonrpc_call(method, "error");
             return is_notification ? std::nullopt
                 : std::optional<nlohmann::json>(
                     make_error(id, -32602, "Invalid params: 'params' must be an object"));
         }
 
+        telemetry::ScopedSpan rpc_span("JSON-RPC " + method);
+        rpc_span->SetAttribute("rpc.system", "jsonrpc");
+        rpc_span->SetAttribute("rpc.method", method);
+
         nlohmann::json resp = dispatch_method(method, params, id, bearer_token);
+        bool is_err = resp.contains("error");
+        telemetry::Manager::instance().record_jsonrpc_call(method, is_err ? "error" : "ok");
+        rpc_span->SetAttribute("jsonrpc.outcome", is_err ? "error" : "ok");
+        telemetry::log_json(is_err ? "WARN" : "INFO", "JSON-RPC method executed",
+            { { "rpc_method", method },{ "outcome", is_err ? "error" : "ok" } });
+
         if (is_notification) {
             return std::nullopt;
         }
@@ -148,7 +165,19 @@ private:
                 return make_error(id, -32002, "Category access denied");
             }
 
-            Record created = repo_.create_record(target_user_id, category_id, amount, frozen_time_);
+            Record created = [&]() {
+                telemetry::ScopedSpan db_span(
+                    "DB expense_db.create_record", opentelemetry::trace::SpanKind::kClient);
+                db_span->SetAttribute("db.system", "postgresql");
+                db_span->SetAttribute("db.name", "expense_db");
+                db_span->SetAttribute("db.operation", "INSERT");
+                return repo_.create_record(target_user_id, category_id, amount, frozen_time_);
+                }();
+            telemetry::Manager::instance().record_expense_created(amount);
+            telemetry::log_json("INFO", "Expense created via JSON-RPC",
+                { { "record_id", created.id },
+                 { "user_id", target_user_id },
+                 { "amount", amount } });
             return make_result(id, {
                 { "record_id", created.id },
                 { "status", "created" },
@@ -184,7 +213,13 @@ private:
                 filter_uid = auth.user_id;
             }
 
-            auto records = repo_.filter_records(filter_uid, filter_cid);
+            auto records = [&]() {
+                telemetry::ScopedSpan db_span(
+                    "DB expense_db.filter_records", opentelemetry::trace::SpanKind::kClient);
+                db_span->SetAttribute("db.system", "postgresql");
+                db_span->SetAttribute("db.name", "expense_db");
+                return repo_.filter_records(filter_uid, filter_cid);
+                }();
             nlohmann::json arr = nlohmann::json::array();
             for (const auto& r : records) arr.push_back(r.to_json());
             return make_result(id, arr);

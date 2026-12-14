@@ -1,6 +1,7 @@
 #pragma once
 
 #include "auth.grpc.pb.h"
+#include "telemetry.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -47,10 +48,22 @@ public:
 
     GrpcAuthResult validate_token(const std::string& token,
         const std::vector<std::string>& required_roles = {}) const {
+        telemetry::ScopedSpan grpc_span(
+            "gRPC auth.AuthService/ValidateToken",
+            opentelemetry::trace::SpanKind::kClient);
+        grpc_span->SetAttribute("rpc.system", "grpc");
+        grpc_span->SetAttribute("rpc.service", "auth.AuthService");
+        grpc_span->SetAttribute("rpc.method", "ValidateToken");
+
         GrpcAuthResult result;
 
         grpc::ClientContext context;
         context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(5));
+
+        auto trace_headers = telemetry::inject_current_context();
+        for (const auto& kv : trace_headers) {
+            context.AddMetadata(kv.first, kv.second);
+        }
 
         if (!token.empty()) {
             context.AddMetadata("authorization", "Bearer " + token);
@@ -69,6 +82,7 @@ public:
         auth::ValidateTokenResponse response;
 
         grpc::Status status = stub_->ValidateToken(&context, request, &response);
+        grpc_span->SetAttribute("rpc.grpc.status_code", static_cast<int>(status.error_code()));
 
         if (status.ok() && response.is_valid()) {
             result.ok = true;
@@ -81,14 +95,18 @@ public:
                 result.http_status = 500;
                 result.error_code = "internal_error";
                 result.error_message = "Invalid user_id returned by AuthService";
+                grpc_span->SetAttribute("auth.ok", false);
                 return result;
             }
             for (const auto& r : response.roles()) {
                 result.roles.push_back(r);
             }
+            grpc_span->SetAttribute("auth.ok", true);
+            grpc_span->SetAttribute("auth.user_id", result.user_id);
             return result;
         }
 
+        grpc_span->SetAttribute("auth.ok", false);
         if (status.error_code() == grpc::StatusCode::PERMISSION_DENIED) {
             result.http_status = 403;
             result.error_code = "forbidden";
@@ -113,6 +131,10 @@ public:
             result.error_code = "unauthorized";
             result.error_message = "Token validation failed";
         }
+        telemetry::log_json("WARN", "gRPC ValidateToken failed",
+            { { "http_status", result.http_status },
+             { "error_code", result.error_code },
+             { "message", result.error_message } });
         return result;
     }
 

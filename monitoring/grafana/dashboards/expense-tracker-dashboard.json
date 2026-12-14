@@ -1,0 +1,182 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 0,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": { "unit": "reqps" },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "title": "HTTP Request Rate by Service & Route",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "sum by (service_name, route, status) (rate(http_requests_total[1m]))",
+          "legendFormat": "{{service_name}} {{route}} ({{status}})",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": { "unit": "ms" },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "id": 2,
+      "title": "HTTP Request Latency (p95)",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, service_name) (rate(http_request_duration_ms_milliseconds_bucket[5m])))",
+          "legendFormat": "p95 {{service_name}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": { "unit": "short" },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 8
+      },
+      "id": 3,
+      "title": "gRPC ValidateToken Calls by Status",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "sum by (grpc_status) (grpc_auth_validations_total)",
+          "legendFormat": "gRPC {{grpc_status}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": { "unit": "short" },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 8
+      },
+      "id": 4,
+      "title": "Business: Expenses Created & Users Registered",
+      "type": "stat",
+      "targets": [
+        {
+          "expr": "sum(expenses_created_total)",
+          "legendFormat": "Expenses Created",
+          "refId": "A"
+        },
+        {
+          "expr": "sum(users_registered_total)",
+          "legendFormat": "Users Registered",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": { "unit": "currencyUSD" },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 8
+      },
+      "id": 5,
+      "title": "Business: Total Expense Amount",
+      "type": "stat",
+      "targets": [
+        {
+          "expr": "sum(expenses_amount_sum_total)",
+          "legendFormat": "Total Amount",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": { "unit": "short" },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 16
+      },
+      "id": 6,
+      "title": "JSON-RPC 2.0 Calls by Method & Outcome",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "sum by (rpc_method, outcome) (jsonrpc_calls_total)",
+          "legendFormat": "{{rpc_method}} ({{outcome}})",
+          "refId": "A"
+        }
+      ]
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "tags": [ "opentelemetry", "microservices", "cpp" ],
+  "templating": { "list": [] },
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "title": "Expense Tracker Observability Dashboard",
+  "uid": "expense-tracker-obs",
+  "version": 1
+} 

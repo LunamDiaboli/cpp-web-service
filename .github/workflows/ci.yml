@@ -2,9 +2,9 @@ name: CI Build and Test
 
 on:
   push:
-    branches: [main, lab-5]
+    branches: [main, lab-6]
   pull_request:
-    branches: [main, lab-5]
+    branches: [main, lab-6]
 
 jobs:
   build-and-test:
@@ -14,19 +14,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build and start microservices stack
+      - name: Build and start microservices and observability stack
         run: docker compose up -d --build
 
-      - name: Wait for user-service and expense-service readiness
+      - name: Wait for microservices and observability stack readiness
         run: |
-          for i in $(seq 1 30); do
+          for i in $(seq 1 45); do
             USER_OK=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8081/healthz/ready || true)
             EXPENSE_OK=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8082/healthz/ready || true)
-            if [ "$USER_OK" = "200" ] && [ "$EXPENSE_OK" = "200" ]; then
-              echo "Both microservices are ready!"
+            JAEGER_OK=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:16686/api/services || true)
+            PROM_OK=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:9090/-/ready || true)
+            GRAFANA_OK=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:3000/api/health || true)
+            if [ "$USER_OK" = "200" ] && [ "$EXPENSE_OK" = "200" ] && [ "$JAEGER_OK" = "200" ] && [ "$PROM_OK" = "200" ] && [ "$GRAFANA_OK" = "200" ]; then
+              echo "All microservices and observability services are ready!"
               exit 0
             fi
-            echo "Waiting... (user=$USER_OK, expense=$EXPENSE_OK)"
+            echo "Waiting... (user=$USER_OK, expense=$EXPENSE_OK, jaeger=$JAEGER_OK, prom=$PROM_OK, grafana=$GRAFANA_OK)"
             sleep 2
           done
           docker compose logs
@@ -40,7 +43,7 @@ jobs:
       - name: Install test dependencies
         run: pip install -r tests/requirements.txt
 
-      - name: Run integration, gRPC RBAC, and JSON-RPC 2.0 tests
+      - name: Run integration, gRPC RBAC, JSON-RPC 2.0, and Observability tests
         run: pytest -v tests/
 
       - name: Show container logs on failure
