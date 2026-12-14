@@ -3,9 +3,9 @@ services:
     image: postgres:16-alpine
     container_name: user_db_container
     environment:
+      POSTGRES_DB: user_db
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres_password
-      POSTGRES_DB: user_db
     volumes:
       - user_db_data:/var/lib/postgresql/data
     healthcheck:
@@ -18,9 +18,9 @@ services:
     image: postgres:16-alpine
     container_name: expense_db_container
     environment:
+      POSTGRES_DB: expense_db
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres_password
-      POSTGRES_DB: expense_db
     volumes:
       - expense_db_data:/var/lib/postgresql/data
     healthcheck:
@@ -29,42 +29,96 @@ services:
       timeout: 5s
       retries: 10
 
+  jaeger:
+    image: jaegertracing/all-in-one:1.60
+    container_name: jaeger_container
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.114.0
+    container_name: otel_collector_container
+    command: ["--config=/etc/otel-collector-config.yaml"]
+    volumes:
+      - ./monitoring/otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+      - "8889:8889"
+    depends_on:
+      - jaeger
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: prometheus_container
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      - otel-collector
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: grafana_container
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+
   user_service:
     build:
       context: .
       dockerfile: services/user-service/Dockerfile
     container_name: user_service_container
-    ports:
-      - "8081:8081"
-      - "50051:50051"
     environment:
       DATABASE_URL: postgresql://postgres:postgres_password@user_db:5432/user_db
       HTTP_PORT: "8081"
       GRPC_PORT: "50051"
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev_jwt_secret_key_change_in_prod}
-      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
-      TEST_FROZEN_TIME: ${TEST_FROZEN_TIME:-}
+      JWT_SECRET_KEY: dev_jwt_secret_key_change_in_prod
+      ADMIN_USERNAME: admin
+      ADMIN_PASSWORD: admin123
+      OTEL_SERVICE_NAME: user-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    ports:
+      - "8081:8081"
+      - "50051:50051"
     depends_on:
       user_db:
         condition: service_healthy
+      otel-collector:
+        condition: service_started
 
   expense_service:
     build:
       context: .
       dockerfile: services/expense-service/Dockerfile
     container_name: expense_service_container
-    ports:
-      - "8082:8082"
     environment:
       DATABASE_URL: postgresql://postgres:postgres_password@expense_db:5432/expense_db
       HTTP_PORT: "8082"
       USER_SERVICE_GRPC_ADDR: user_service:50051
-      TEST_FROZEN_TIME: ${TEST_FROZEN_TIME:-}
+      OTEL_SERVICE_NAME: expense-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    ports:
+      - "8082:8082"
     depends_on:
       expense_db:
         condition: service_healthy
       user_service:
+        condition: service_started
+      otel-collector:
         condition: service_started
 
 volumes:
