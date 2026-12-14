@@ -3,9 +3,12 @@
 #include "auth.grpc.pb.h"
 #include "auth.hpp"
 #include "orm.hpp"
+#include "telemetry.hpp"
 
+#include <algorithm>
 #include <grpcpp/grpcpp.h>
 #include <grpcpp/support/server_interceptor.h>
+#include <map>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -135,36 +138,65 @@ public:
     grpc::Status ValidateToken(grpc::ServerContext* context,
         const auth::ValidateTokenRequest* request,
         auth::ValidateTokenResponse* response) override {
+        // Витягуємо W3C Trace Context (traceparent/tracestate) із gRPC Metadata
+        std::map<std::string, std::string> md_headers;
+        for (const auto& kv : context->client_metadata()) {
+            md_headers[telemetry::to_lower_copy(std::string(kv.first.data(), kv.first.size()))] =
+                std::string(kv.second.data(), kv.second.size());
+        }
+
+        telemetry::ScopedSpan rpc_span("gRPC auth.AuthService/ValidateToken", md_headers);
+        rpc_span->SetAttribute("rpc.system", "grpc");
+        rpc_span->SetAttribute("rpc.service", "auth.AuthService");
+        rpc_span->SetAttribute("rpc.method", "ValidateToken");
+
         std::string token = request->token();
         if (token.empty()) {
-            const auto& md = context->client_metadata();
-            auto it = md.find("authorization");
-            if (it != md.end()) {
-                token = strip_bearer_or_raw(std::string(it->second.data(), it->second.size()));
+            auto it = md_headers.find("authorization");
+            if (it != md_headers.end()) {
+                token = strip_bearer_or_raw(it->second);
             }
         }
 
         auto claims = auth_.verify_token(token);
         if (!claims.has_value()) {
             response->set_is_valid(false);
+            rpc_span->SetAttribute("auth.valid", false);
+            telemetry::Manager::instance().record_grpc_auth("UNAUTHENTICATED");
+            telemetry::log_json("WARN", "gRPC ValidateToken rejected: invalid token");
             return grpc::Status(grpc::StatusCode::UNAUTHENTICATED, "Invalid or expired token");
         }
 
-        auto user = repo_.get_user_by_id(claims->user_id);
+        std::optional<User> user;
+        {
+            telemetry::ScopedSpan db_span(
+                "DB user_db.get_user_by_id", opentelemetry::trace::SpanKind::kClient);
+            db_span->SetAttribute("db.system", "postgresql");
+            db_span->SetAttribute("db.name", "user_db");
+            db_span->SetAttribute("db.operation", "SELECT");
+            user = repo_.get_user_by_id(claims->user_id);
+        }
+
         if (!user.has_value()) {
             response->set_is_valid(false);
+            rpc_span->SetAttribute("auth.valid", false);
+            telemetry::Manager::instance().record_grpc_auth("UNAUTHENTICATED");
+            telemetry::log_json("WARN", "gRPC ValidateToken rejected: user not found",
+                { { "user_id", claims->user_id } });
             return grpc::Status(grpc::StatusCode::UNAUTHENTICATED, "User not found");
         }
 
-        // Перевірка актуальної ролі з БД, якщо клієнт передав x-required-roles
-        const auto& md = context->client_metadata();
-        auto roles_it = md.find("x-required-roles");
-        if (roles_it != md.end()) {
-            auto required = split_roles_csv(
-                std::string(roles_it->second.data(), roles_it->second.size()));
+        auto roles_it = md_headers.find("x-required-roles");
+        if (roles_it != md_headers.end()) {
+            auto required = split_roles_csv(roles_it->second);
             if (!required.empty() &&
                 std::find(required.begin(), required.end(), user->role) == required.end()) {
                 response->set_is_valid(false);
+                rpc_span->SetAttribute("auth.valid", false);
+                rpc_span->SetAttribute("auth.role", user->role);
+                telemetry::Manager::instance().record_grpc_auth("PERMISSION_DENIED");
+                telemetry::log_json("WARN", "gRPC ValidateToken denied by RBAC",
+                    { { "user_id", user->id },{ "role", user->role } });
                 return grpc::Status(
                     grpc::StatusCode::PERMISSION_DENIED,
                     "Access denied by gRPC RBAC Interceptor");
@@ -174,6 +206,13 @@ public:
         response->set_is_valid(true);
         response->set_user_id(std::to_string(user->id));
         response->add_roles(user->role);
+
+        rpc_span->SetAttribute("auth.valid", true);
+        rpc_span->SetAttribute("auth.user_id", user->id);
+        rpc_span->SetAttribute("auth.role", user->role);
+        telemetry::Manager::instance().record_grpc_auth("OK");
+        telemetry::log_json("INFO", "gRPC ValidateToken succeeded",
+            { { "user_id", user->id },{ "role", user->role } });
         return grpc::Status::OK;
     }
 

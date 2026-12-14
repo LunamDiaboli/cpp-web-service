@@ -7,6 +7,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(PkgConfig REQUIRED)
 find_package(Threads REQUIRED)
 find_package(nlohmann_json REQUIRED)
+find_package(CURL REQUIRED)
+find_package(Protobuf REQUIRED)
+find_package(opentelemetry-cpp CONFIG REQUIRED)
 
 pkg_check_modules(PQXX REQUIRED IMPORTED_TARGET libpqxx)
 pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
@@ -60,6 +63,12 @@ target_compile_definitions(user_service PRIVATE
 target_link_libraries(user_service PRIVATE
     Threads::Threads
     nlohmann_json::nlohmann_json
+    CURL::libcurl
+    opentelemetry-cpp::trace
+    opentelemetry-cpp::metrics
+    opentelemetry-cpp::resources
+    opentelemetry-cpp::otlp_http_exporter
+    opentelemetry-cpp::otlp_http_metric_exporter
     PkgConfig::PQXX
     PkgConfig::SODIUM
     PkgConfig::OPENSSL
